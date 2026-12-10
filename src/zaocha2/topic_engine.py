@@ -343,10 +343,12 @@ class TopicEngine:
         run_id: str,
         items: list[RawItem],
         now_utc: datetime | None = None,
+        *,
+        run_env: str = "prod",
     ) -> list[TopicCluster]:
         now = now_utc or datetime.now(timezone.utc)
         groups = self.cluster_items(items)
-        recent_topics = self.db.get_recent_published_topics(days=self.dedup_window_days)
+        recent_topics = self.db.get_recent_published_topics(days=self.dedup_window_days, run_env=run_env)
         feedbacks = self.db.get_editorial_feedback()
 
         tier_rank = {

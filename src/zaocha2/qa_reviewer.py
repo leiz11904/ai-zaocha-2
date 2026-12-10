@@ -21,7 +21,9 @@ from zaocha2.writer import ArticleDraft, count_chinese_body_chars
 @dataclass
 class QAReport:
     passed: bool
-    score: float
+    score: float                                              # 兼容字段 = format_compliance_score
+    format_compliance_score: float = 0.0                      # 确定性格式与合规分（不代表爆款价值）
+    editorial_quality_review: dict[str, Any] = field(default_factory=dict)  # 独立内容编辑质量评估（仅供参考，不可替代人工审阅）
     hard_failures: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     metrics: dict[str, Any] = field(default_factory=dict)
@@ -55,7 +57,6 @@ def _check_image_integrity(path_str: str) -> tuple[bool, str]:
         with Image.open(p) as img:
             if img.width < 300 or img.height < 200:
                 return False, f"图片分辨率过低({img.width}x{img.height}): {p.name}"
-            # 检查是否为纯色坏图（标准差接近 0）
             stat = ImageStat.Stat(img.convert("RGB"))
             if max(stat.stddev) < 2.0:
                 return False, f"图片疑似纯色坏图(stddev={max(stat.stddev):.2f}): {p.name}"
@@ -66,9 +67,9 @@ def _check_image_integrity(path_str: str) -> tuple[bool, str]:
 
 class QualityReviewer:
     """
-    图文质量终审门禁：
-    1. 确定性硬指标（字数、开头长度、段落句数、重复度、AI套话、事实数字核验、图片数量与完整性、合规红线、GB 45438-2025标识）
-    2. 综合分 <80 或任意硬指标失败直接判不通过，宁缺毋滥，绝不降级输出低质量草稿。
+    图文质量终审门禁（彻底拆分「格式合规分」与「内容编辑质量评估」，绝不以AI自评代替人工审阅）：
+    - review_text_only(): 生图前先做纯文本+合规+事实硬校验，文字不合格绝不花钱生图。
+    - review(): 完整图文终审（含图片完整性、GB 45438-2025 双标识、图文交替节奏检查）。
     """
 
     def __init__(self, config: AppConfig, compliance: ComplianceEngine) -> None:
@@ -88,26 +89,45 @@ class QualityReviewer:
         self.banned_cliches: list[str] = list(config.banned_cliches.get("banned_cliches", []))
         self.banned_openings: list[str] = list(config.banned_cliches.get("banned_openings", []))
 
-    def review(
+    def _build_editorial_advisory(self, draft: ArticleDraft) -> dict[str, Any]:
+        """独立内容编辑质量检查清单（客观可测特征 + 人工审阅提示，绝不伪造爆款高分）。"""
+        jargon_tokens = re.findall(r"\b[A-Z]{2,}[A-Za-z0-9\-]*\b", draft.body_markdown)
+        jargon_density = round(len(jargon_tokens) / max(draft.char_count, 1) * 100.0, 2)
+        long_headings = [
+            str(s.get("heading", "")) for s in draft.sections if len(str(s.get("heading", "")).strip()) > 16
+        ]
+        return {
+            "status": "ADVISORY_REQUIRES_HUMAN_REVIEW",
+            "note": "格式合规分仅代表规则达标；标题吸引力、口语流畅度、信息差与视觉质感必须以人工审阅为准。",
+            "jargon_acronym_count": len(jargon_tokens),
+            "jargon_density_per_100_chars": jargon_density,
+            "long_subheadings_gt_16": long_headings,
+            "human_review_dimensions": [
+                "标题吸引力与反差感（是否像产品说明书？）",
+                "开头 80 字抓人程度（是否说人话？）",
+                "阅读流畅性与口语化程度",
+                "信息差与原创判断价值",
+                "插图与正文相关性及杂志视觉质感",
+            ],
+        }
+
+    def review_text_only(
         self,
         run_id: str,
         draft: ArticleDraft,
-        assets: list[VisualAsset],
-        article_html: str,
         pack: EvidencePack,
         *,
         is_special_topic: bool = False,
     ) -> QAReport:
+        """生图前纯文本硬校验：文字未通过绝不触发 Nano Banana 付费生图。"""
         hard_failures: list[str] = []
         warnings: list[str] = []
         score = 100.0
 
-        # 1. 标题长度与合规
         if len(draft.title.strip()) > self.title_hard_max:
             hard_failures.append(f"标题超长({len(draft.title)}字 > {self.title_hard_max}字)")
             score -= 15.0
 
-        # 2. 正文字数区间
         max_allowed = self.special_max_chars if is_special_topic else self.normal_max_chars
         chars = count_chinese_body_chars(draft.body_markdown)
         if chars < self.normal_min_chars:
@@ -117,7 +137,6 @@ class QualityReviewer:
             hard_failures.append(f"正文字数超标({chars}字 > {max_allowed}字)")
             score -= 15.0
 
-        # 3. 开头 <=80 字 & 禁止套路开头
         opening_len = count_chinese_body_chars(draft.opening)
         if opening_len > self.max_opening_chars:
             hard_failures.append(f"开头过长({opening_len}字 > {self.max_opening_chars}字)")
@@ -127,7 +146,6 @@ class QualityReviewer:
                 hard_failures.append(f"开头命中禁止套话: {bo}")
                 score -= 15.0
 
-        # 4. 每段 1~3 句话 & 禁止观点重复
         all_paragraphs: list[str] = []
         for sec in draft.sections:
             for p in sec.get("paragraphs", []):
@@ -149,19 +167,60 @@ class QualityReviewer:
                     hard_failures.append(f"段落 {i+1} 与段落 {j+1} 观点高度重复(sim={sim:.2f})")
                     score -= 12.0
 
-        # 5. AI 套话黑名单
         cliche_hits = [c for c in self.banned_cliches if c in draft.body_markdown]
         if cliche_hits:
             hard_failures.append(f"正文命中 AI 套话: {', '.join(cliche_hits)}")
             score -= 10.0 * len(cliche_hits)
 
-        # 6. 事实数字防幻觉核验
         unverified_nums = FactChecker.verify_article_numbers(draft.body_markdown, pack)
         if unverified_nums:
             hard_failures.append(f"正文出现未在证据包核验的量化数字: {', '.join(unverified_nums[:5])}")
             score -= 20.0
 
-        # 7. 图片数量、完整性与真实数据图要求
+        comp_text = self.compliance.check_text(
+            run_id, "final", f"{draft.title}\n{draft.body_markdown}"
+        )
+        if not comp_text.passed:
+            hard_failures.append(f"文本合规审核未通过: {comp_text.summary()}")
+            score -= 30.0
+
+        editorial = self._build_editorial_advisory(draft)
+        if editorial["jargon_density_per_100_chars"] > 3.5:
+            warnings.append(f"英文术语缩写偏密({editorial['jargon_acronym_count']}个)，建议更口语化")
+
+        final_score = max(0.0, round(score, 2))
+        passed = (len(hard_failures) == 0) and (final_score >= self.min_qa_score)
+        return QAReport(
+            passed=passed,
+            score=final_score,
+            format_compliance_score=final_score,
+            editorial_quality_review=editorial,
+            hard_failures=hard_failures,
+            warnings=warnings,
+            metrics={
+                "char_count": chars,
+                "opening_chars": opening_len,
+                "paragraph_count": len(all_paragraphs),
+                "cliche_hits": len(cliche_hits),
+                "unverified_numbers": len(unverified_nums),
+            },
+        )
+
+    def review(
+        self,
+        run_id: str,
+        draft: ArticleDraft,
+        assets: list[VisualAsset],
+        article_html: str,
+        pack: EvidencePack,
+        *,
+        is_special_topic: bool = False,
+    ) -> QAReport:
+        base = self.review_text_only(run_id, draft, pack, is_special_topic=is_special_topic)
+        hard_failures = list(base.hard_failures)
+        warnings = list(base.warnings)
+        score = base.format_compliance_score
+
         covers = [a for a in assets if a.asset_role == "cover"]
         inlines = [a for a in assets if a.asset_role != "cover"]
         charts = [a for a in inlines if a.asset_role == "inline_chart"]
@@ -173,23 +232,12 @@ class QualityReviewer:
                 f"正文配图数量不合标({len(inlines)}张，要求 {self.min_inline_images}~{self.max_inline_images} 张)"
             )
             score -= 15.0
-        if len(charts) < 1:
-            warnings.append("未包含真实数据图表，建议至少附带 1 张实测数据图")
-            score -= 5.0
 
         for asset in assets:
             ok, msg = _check_image_integrity(asset.local_path)
             if not ok:
                 hard_failures.append(msg)
                 score -= 15.0
-
-        # 8. 国内合规终审 + GB 45438-2025 AI双标识终审
-        comp_text = self.compliance.check_text(
-            run_id, "final", f"{draft.title}\n{draft.body_markdown}"
-        )
-        if not comp_text.passed:
-            hard_failures.append(f"文本合规终审未通过: {comp_text.summary()}")
-            score -= 30.0
 
         comp_label = self.compliance.verify_ai_labeling_requirements(
             run_id,
@@ -210,19 +258,20 @@ class QualityReviewer:
 
         final_score = max(0.0, round(score, 2))
         passed = (len(hard_failures) == 0) and (final_score >= self.min_qa_score)
-        return QAReport(
-            passed=passed,
-            score=final_score,
-            hard_failures=hard_failures,
-            warnings=warnings,
-            metrics={
-                "char_count": chars,
-                "opening_chars": opening_len,
-                "paragraph_count": len(all_paragraphs),
+        metrics = dict(base.metrics)
+        metrics.update(
+            {
                 "cover_count": len(covers),
                 "inline_image_count": len(inlines),
                 "chart_count": len(charts),
-                "cliche_hits": len(cliche_hits),
-                "unverified_numbers": len(unverified_nums),
-            },
+            }
+        )
+        return QAReport(
+            passed=passed,
+            score=final_score,
+            format_compliance_score=final_score,
+            editorial_quality_review=base.editorial_quality_review,
+            hard_failures=hard_failures,
+            warnings=warnings,
+            metrics=metrics,
         )

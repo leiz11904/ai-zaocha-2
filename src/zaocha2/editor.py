@@ -151,17 +151,22 @@ class ChiefEditor:
         max_chars = self.special_max_chars if is_special else self.normal_max_chars
 
         prompt = (
-            "你是《热乎的AI早茶 2.0》主编，请基于以下经过核查的证据包输出 JSON 策划方案。\n"
-            "硬性要求：\n"
-            "1. 一次性生成 10 个候选标题（覆盖反常识洞察、利益效率直击、数据对比、场景痛点、行业变局 5 类风格），每个原则上 <=26 字，严禁标题党与极限词。\n"
-            "2. 开头钩子 <=80 字，直接抛冲突/核心结论，严禁套话。\n"
-            "3. 规划 3~4 个递进小节，分配 6~8 张正文配图槽位（包含 1~2 张真实数据图表 + 5~6 张杂志风概念/场景对比图）。\n"
-            "4. 所有数字必须严格来自证据包，禁止虚构。\n"
-            "5. 输出 JSON 字段：candidate_titles([{title, style}]), angle, opening_hook, "
+            "你是《热乎的AI早茶 2.0》爆款主编，请基于以下经过核查的官方一手证据包输出 JSON 策划方案。\n"
+            "【核心传播与风格要求】：\n"
+            "1. 一次性生成 10 个中文候选标题（覆盖反常识洞察、利益效率直击、数据对比、场景痛点、行业变局 5 类风格）：\n"
+            "   - 必须具备反差感、信息差与明确读者利益，严禁晦涩术语堆砌（不要写成像产品说明书或更新日志）。\n"
+            "   - 每条标题语义完整、<=26 字，严禁标题党与极限词。\n"
+            "2. 开头钩子 <=80 字，说人话、直接抛反差或读者痛点，禁止背景铺垫。\n"
+            "3. 规划 3~4 个短而有力的小标题（每条 <=14 字），正文总共分配 6~8 张插图槽位，严格采用“图文交替”节奏（每小节内穿插 1~2 张图，绝不连续堆砌多张图）。\n"
+            "4. 视觉策略（像精品科技杂志，不像技术测试报告）：\n"
+            "   - 封面 1 张（role='cover'）+ 5~7 张正文创意场景插图（role='inline_ai'），每篇使用独立统一的杂志插画风格。\n"
+            "   - 严禁让图像模型伪造软件 UI 界面或文字密集的截图！\n"
+            "   - 仅当证据包中存在真实、可横向对比的量化数字时才输出 1~2 个 chart_specs；若无真实对比数字，chart_specs 必须为空数组 []，严禁编造数据图！\n"
+            "5. 输出 JSON 字段：candidate_titles([{title, style}]), angle, visual_theme, opening_hook, "
             "sections([{heading, key_point, image_slot_id}]), takeaway, "
-            "chart_specs([{slot_id, chart_type, title, subtitle, x_label, y_label, labels, values, unit, source_name, source_date}]), "
+            "chart_specs([{slot_id, chart_type, title, subtitle, labels, values, unit, source_name, source_date}]), "
             "visual_prompts([{slot_id, role, caption, prompt_en}])。\n\n"
-            f"证据包：\n{pack.to_prompt_json()}"
+            f"核验证据包：\n{pack.to_prompt_json()}"
         )
         resp = self.llm.generate_text(
             run_id=run_id,

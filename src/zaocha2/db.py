@@ -77,14 +77,16 @@ CREATE TABLE IF NOT EXISTS topic_clusters (
 
 CREATE TABLE IF NOT EXISTS published_topics (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    topic_hash TEXT NOT NULL UNIQUE,
+    run_env TEXT NOT NULL DEFAULT 'prod',
+    topic_hash TEXT NOT NULL,
     entity_fingerprint TEXT NOT NULL,
     title TEXT NOT NULL,
     key_facts_json TEXT NOT NULL DEFAULT '[]',
     draft_media_id TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    UNIQUE(run_env, topic_hash)
 );
-CREATE INDEX IF NOT EXISTS idx_published_topics_created ON published_topics(created_at);
+CREATE INDEX IF NOT EXISTS idx_published_topics_env_created ON published_topics(run_env, created_at);
 
 CREATE TABLE IF NOT EXISTS evidence_packs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -221,6 +223,9 @@ class Database:
     def _init_schema(self) -> None:
         with self._connect() as conn:
             conn.executescript(SCHEMA_SQL)
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(published_topics)").fetchall()}
+            if "run_env" not in cols:
+                conn.execute("ALTER TABLE published_topics ADD COLUMN run_env TEXT NOT NULL DEFAULT 'prod'")
         try:
             os.chmod(self.db_path, 0o600)
         except OSError:
@@ -389,12 +394,12 @@ class Database:
                 (run_id, stage, rule_id, action, matched_snippet[:300], utc_now_iso()),
             )
 
-    def get_recent_published_topics(self, days: int = 30) -> list[dict[str, Any]]:
+    def get_recent_published_topics(self, days: int = 30, run_env: str = "prod") -> list[dict[str, Any]]:
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
         with self.transaction() as conn:
             rows = conn.execute(
-                "SELECT * FROM published_topics WHERE created_at >= ? ORDER BY created_at DESC",
-                (cutoff,),
+                "SELECT * FROM published_topics WHERE run_env = ? AND created_at >= ? ORDER BY created_at DESC",
+                (run_env, cutoff),
             ).fetchall()
             return [dict(r) for r in rows]
 
@@ -406,15 +411,17 @@ class Database:
         key_facts: list[str],
         draft_media_id: str = "",
         created_at: str | None = None,
+        run_env: str = "prod",
     ) -> None:
         with self.transaction() as conn:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO published_topics
-                (topic_hash, entity_fingerprint, title, key_facts_json, draft_media_id, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                (run_env, topic_hash, entity_fingerprint, title, key_facts_json, draft_media_id, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
+                    run_env,
                     topic_hash,
                     entity_fingerprint,
                     title,

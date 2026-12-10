@@ -254,18 +254,26 @@ def test_qa_fail_closed_never_degrades(tmp_path: Path) -> None:
             ensure_ascii=False,
         )
 
+    image_calls = 0
+
+    def _counting_image(_s: str, _p: str) -> bytes:
+        nonlocal image_calls
+        image_calls += 1
+        return _make_mock_image_bytes(_s)
+
     llm = GeminiClient(
         cfg,
         db,
         allow_paid_calls=False,
         mock_text_handler=_bad_writer,
-        mock_image_handler=lambda s, p: _make_mock_image_bytes(s),
+        mock_image_handler=_counting_image,
     )
     pipe = ProductionPipeline(cfg, db, llm, allow_live_upload=False, notify_dry_run=True)
     now = datetime(2026, 12, 10, 6, 0, tzinfo=timezone.utc)
     outcome = pipe.run(
         run_date="2026-12-12",
         now_utc=now,
+        run_env="test",
         offline_items=[
             {
                 "source_name": "DeepSeek Official",
@@ -287,7 +295,13 @@ def test_qa_fail_closed_never_degrades(tmp_path: Path) -> None:
     )
     assert outcome.status == "REJECTED_QUALITY"
     assert outcome.draft_media_id == ""
+    assert image_calls == 0, "文字未通过质检时禁止触发任何图片生成，避免浪费API费用"
     assert "宁缺毋滥" in outcome.notification_text
+
+    # 验证 test 与 prod 去重表严格隔离
+    db.record_published_topic("h-iso", "deepseek", "测试标题", ["fact"], run_env="test")
+    assert len(db.get_recent_published_topics(days=30, run_env="test")) >= 1
+    assert len(db.get_recent_published_topics(days=30, run_env="prod")) == 0
 
 
 def test_p7_analytics_weekly_report(tmp_path: Path) -> None:

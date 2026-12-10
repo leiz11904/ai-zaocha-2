@@ -125,8 +125,11 @@ def main(argv: list[str] | None = None) -> int:
     p_clean.add_argument("--retention-days", type=int, default=14)
 
     # 4. 完整生产流水线（默认严格关闭付费调用与微信上传，需显式开启）
-    p_run = sub.add_parser("run", help="执行每日精品生产流水线")
+    p_run = sub.add_parser("run", help="执行每日精品生产流水线（先文字质检合格后再生成图片）")
     p_run.add_argument("--run-date", default=None)
+    p_run.add_argument("--topic-keyword", default="", help="优先匹配指定主题关键词（如 'Google AI Ultra'），仍走完整真实采集与核查")
+    p_run.add_argument("--env", choices=["test", "prod"], default="prod", help="运行环境隔离：test 不污染 prod 的 30 天去重记录")
+    p_run.add_argument("--max-run-cost", type=float, default=None, help="覆盖本次运行硬费用上限（美元，例如 1.0）")
     p_run.add_argument("--allow-paid-api", action="store_true", help="明确授权启用 Gemini / Nano Banana 付费调用")
     p_run.add_argument("--allow-live-upload", action="store_true", help="明确授权写入微信公众号真实草稿箱")
     p_run.add_argument("--send-notify", action="store_true", help="明确启用 OpenClaw 微信外发通知")
@@ -227,6 +230,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "run":
         ensure_disk_space(config.data_dir)
         cleanup_old_run_caches(config.data_dir, retention_days=14, db_path=config.db_path)
+        if args.max_run_cost is not None:
+            config.models.setdefault("budget", {})["per_article_limit_usd"] = float(args.max_run_cost)
         llm = GeminiClient(config, db, allow_paid_calls=args.allow_paid_api)
         pipeline = ProductionPipeline(
             config,
@@ -235,7 +240,11 @@ def main(argv: list[str] | None = None) -> int:
             allow_live_upload=args.allow_live_upload,
             notify_dry_run=not args.send_notify,
         )
-        outcome = pipeline.run(run_date=args.run_date)
+        outcome = pipeline.run(
+            run_date=args.run_date,
+            topic_keyword=args.topic_keyword,
+            run_env=args.env,
+        )
         print(json.dumps(outcome.__dict__, ensure_ascii=False, indent=2))
         return 0 if outcome.status in ("DRAFT_READY", "DRY_RUN_PASSED", "ABORTED_NO_TOPIC") else 1
 

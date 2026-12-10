@@ -82,10 +82,20 @@ class ProductionPipeline:
         self,
         run_id: str,
         clusters: list[TopicCluster],
+        *,
+        topic_keyword: str = "",
+        fetch_live_sources: bool = False,
     ) -> tuple[TopicCluster | None, EvidencePack | None, str]:
-        """独立顺序门禁：1.国内合规红线 -> 2.公众号内容定位 -> 3.30天去重 -> 4.爆款评分阈值 -> 5.事实证据包。"""
+        """独立顺序门禁：1.国内合规红线 -> 2.公众号内容定位 -> 3.30天去重 -> 4.爆款评分阈值 -> 5.真实原文事实证据包。"""
+        ordered = list(clusters)
+        if topic_keyword:
+            kw = topic_keyword.strip().lower()
+            matched = [c for c in ordered if kw in (c.cluster_title + " " + c.entity_fingerprint).lower()]
+            others = [c for c in ordered if c not in matched]
+            ordered = matched + others
+
         reject_reasons: list[str] = []
-        for cluster in clusters:
+        for cluster in ordered:
             topic_text = " ".join(f"{it.title} {it.summary}" for it in cluster.items)
             comp = self.compliance.check_text(run_id, "topic", topic_text)
             if not comp.passed:
@@ -109,7 +119,9 @@ class ProductionPipeline:
             if cluster.score_total < self.min_topic_score:
                 reject_reasons.append(f"《{cluster.cluster_title[:24]}》得分 {cluster.score_total} < {self.min_topic_score}")
                 continue
-            pack = self.fact_checker.build_evidence_pack(run_id, cluster)
+            pack = self.fact_checker.build_evidence_pack(
+                run_id, cluster, fetch_live_sources=fetch_live_sources
+            )
             if not pack.is_sufficient:
                 reject_reasons.append(f"《{cluster.cluster_title[:24]}》事实核查不足: {pack.reject_reason}")
                 continue
@@ -122,12 +134,13 @@ class ProductionPipeline:
         run_date: str | None = None,
         offline_items: list[dict[str, Any]] | None = None,
         now_utc: datetime | None = None,
+        topic_keyword: str = "",
+        run_env: str = "prod",
     ) -> PipelineOutcome:
         r_date = run_date or datetime.now(CST).strftime("%Y-%m-%d")
         run_rec = self.db.get_or_create_run(r_date)
         run_id = run_rec["run_id"]
 
-        # 幂等保护：若当日已完成写入草稿箱，绝不重复生产或重复写草稿
         if run_rec.get("status") == "DRAFT_READY" and run_rec.get("draft_media_id"):
             logger.info("当日任务 %s 已完成草稿写入(%s)，幂等跳过", run_id, run_rec["draft_media_id"])
             return PipelineOutcome(
@@ -142,6 +155,7 @@ class ProductionPipeline:
 
         out_dir = self.config.data_dir / "runs" / run_id
         out_dir.mkdir(parents=True, exist_ok=True)
+        is_live = offline_items is None
 
         # Stage 1: 采集
         if offline_items is not None:
@@ -151,9 +165,11 @@ class ProductionPipeline:
         mem = get_memory_snapshot()
         self.db.update_run_stage(run_id, "COLLECTED", peak_rss_mb=mem.hwm_mb)
 
-        # Stage 2-4: 聚类评分 + 30天去重 + 合规前置 + 事实核查
-        clusters = self.topic_engine.rank_and_dedup(run_id, items, now_utc=now_utc)
-        selected_cluster, pack, no_topic_reason = self._select_best_qualified_topic(run_id, clusters)
+        # Stage 2-4: 聚类评分 + 按 run_env 隔离的 30 天去重 + 合规/定位双门禁 + 真实原文事实核查
+        clusters = self.topic_engine.rank_and_dedup(run_id, items, now_utc=now_utc, run_env=run_env)
+        selected_cluster, pack, no_topic_reason = self._select_best_qualified_topic(
+            run_id, clusters, topic_keyword=topic_keyword, fetch_live_sources=is_live
+        )
         mem = release_memory()
         if not selected_cluster or not pack:
             cost = self.db.get_run_cost_usd(run_id)
@@ -167,65 +183,35 @@ class ProductionPipeline:
             )
             self.notifier.send(msg)
             self.db.update_run_stage(
-                run_id,
-                "SCORED",
-                status="ABORTED_NO_TOPIC",
-                peak_rss_mb=mem.hwm_mb,
-                error_summary=no_topic_reason,
-                finished=True,
+                run_id, "SCORED", status="ABORTED_NO_TOPIC",
+                peak_rss_mb=mem.hwm_mb, error_summary=no_topic_reason, finished=True,
             )
             return PipelineOutcome(
-                run_id=run_id,
-                run_date=r_date,
-                status="ABORTED_NO_TOPIC",
-                total_cost_usd=cost,
-                peak_rss_mb=mem.hwm_mb,
-                notification_text=msg,
-                reason=no_topic_reason,
+                run_id=run_id, run_date=r_date, status="ABORTED_NO_TOPIC",
+                total_cost_usd=cost, peak_rss_mb=mem.hwm_mb,
+                notification_text=msg, reason=no_topic_reason,
             )
 
         self.db.update_run_stage(
-            run_id,
-            "FACT_CHECKED",
-            selected_topic_id=selected_cluster.cluster_id,
-            peak_rss_mb=mem.hwm_mb,
+            run_id, "FACT_CHECKED", selected_topic_id=selected_cluster.cluster_id, peak_rss_mb=mem.hwm_mb
         )
 
         # Stage 5: 标题竞争(10选1)与主编策划
         brief: EditorialBrief = self.editor.plan(run_id, selected_cluster, pack)
         self.db.update_run_stage(
-            run_id,
-            "PLANNED",
-            peak_rss_mb=get_memory_snapshot().hwm_mb,
+            run_id, "PLANNED", peak_rss_mb=get_memory_snapshot().hwm_mb,
             checkpoint_update={"selected_title": brief.selected_title},
         )
 
-        # Stage 7-8: 视觉生产（封面 + AI插图 + 真实数据图表）
-        ai_assets: list[VisualAsset] = self.visuals.generate_assets(
-            run_id, out_dir / "images", brief.visual_prompts
-        )
-        chart_assets: list[VisualAsset] = self.charts.render_charts(
-            run_id, out_dir / "charts", brief.chart_specs
-        )
-        all_assets = ai_assets + chart_assets
-        self.db.update_run_stage(run_id, "VISUALS_READY", peak_rss_mb=get_memory_snapshot().hwm_mb)
-
-        # Stage 6 & 9 & 10: 短文创作 + 排版 + 终审（有界重试，最多 2 次返工）
+        # Stage 6 (先文字后生图！): 短文创作 + 纯文本硬质检（最多 2 次返工；不合格绝不花钱生图！）
         draft: ArticleDraft | None = None
-        article_html = ""
-        qa_report: QAReport | None = None
+        text_qa: QAReport | None = None
         feedback = ""
 
         for attempt in range(1, self.max_qa_retries + 2):
             draft = self.writer.write(run_id, brief, pack, revision_feedback=feedback)
-            article_html = self.formatter.render(draft, all_assets, pack)
-            qa_report = self.qa.review(
-                run_id,
-                draft,
-                all_assets,
-                article_html,
-                pack,
-                is_special_topic=brief.is_special_topic,
+            text_qa = self.qa.review_text_only(
+                run_id, draft, pack, is_special_topic=brief.is_special_topic
             )
             with self.db.transaction() as conn:
                 conn.execute(
@@ -237,78 +223,137 @@ class ProductionPipeline:
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
-                        run_id,
-                        attempt,
+                        run_id, attempt,
                         json.dumps([c.title for c in brief.all_candidates], ensure_ascii=False),
-                        draft.title,
-                        draft.digest,
-                        draft.body_markdown,
-                        article_html,
-                        draft.char_count,
-                        qa_report.score,
+                        draft.title, draft.digest, draft.body_markdown, "",
+                        draft.char_count, text_qa.format_compliance_score,
                         json.dumps(
                             {
-                                "passed": qa_report.passed,
-                                "hard_failures": qa_report.hard_failures,
-                                "warnings": qa_report.warnings,
-                                "metrics": qa_report.metrics,
+                                "passed": text_qa.passed,
+                                "format_compliance_score": text_qa.format_compliance_score,
+                                "editorial_quality_review": text_qa.editorial_quality_review,
+                                "hard_failures": text_qa.hard_failures,
+                                "warnings": text_qa.warnings,
+                                "metrics": text_qa.metrics,
                             },
                             ensure_ascii=False,
                         ),
-                        "{}",
-                        utc_now_iso(),
+                        "{}", utc_now_iso(),
                     ),
                 )
-            if qa_report.passed:
+            if text_qa.passed:
                 break
-            feedback = qa_report.to_feedback_text()
-            logger.warning("第 %d 次终审未通过(score=%.1f): %s", attempt, qa_report.score, feedback)
+            feedback = text_qa.to_feedback_text()
+            logger.warning("第 %d 次文字质检未通过(格式合规分=%.1f，未触发付费生图): %s", attempt, text_qa.format_compliance_score, feedback)
 
         mem = release_memory()
-        assert draft is not None and qa_report is not None
-        if not qa_report.passed:
-            reason = f"连续 {self.max_qa_retries + 1} 次终审未达标(score={qa_report.score}): " + "; ".join(
-                qa_report.hard_failures[:3]
+        assert draft is not None and text_qa is not None
+        if not text_qa.passed:
+            reason = f"连续 {self.max_qa_retries + 1} 次文字质检未达标(格式合规分={text_qa.format_compliance_score}，已拦截生图省去图片费用): " + "; ".join(
+                text_qa.hard_failures[:3]
             )
             cost = self.db.get_run_cost_usd(run_id)
             m_cost = self.db.get_month_cost_usd()
             msg = self.notifier.format_abort_message(
-                run_date=r_date,
-                reason=reason,
-                run_cost_usd=cost,
-                month_cost_usd=m_cost,
-                peak_rss_mb=mem.hwm_mb,
+                run_date=r_date, reason=reason, run_cost_usd=cost, month_cost_usd=m_cost, peak_rss_mb=mem.hwm_mb
             )
             self.notifier.send(msg)
             self.db.update_run_stage(
-                run_id,
-                "FORMATTED",
-                status="REJECTED_QUALITY",
-                peak_rss_mb=mem.hwm_mb,
-                error_summary=reason,
-                finished=True,
+                run_id, "DRAFTED", status="REJECTED_QUALITY",
+                peak_rss_mb=mem.hwm_mb, error_summary=reason, finished=True,
             )
             return PipelineOutcome(
-                run_id=run_id,
-                run_date=r_date,
-                status="REJECTED_QUALITY",
-                selected_title=draft.title,
-                qa_score=qa_report.score,
-                total_cost_usd=cost,
-                peak_rss_mb=mem.hwm_mb,
-                notification_text=msg,
-                reason=reason,
+                run_id=run_id, run_date=r_date, status="REJECTED_QUALITY",
+                selected_title=draft.title, qa_score=text_qa.format_compliance_score,
+                total_cost_usd=cost, peak_rss_mb=mem.hwm_mb,
+                notification_text=msg, reason=reason,
             )
 
-        # 保存本地移动端预览 HTML
-        html_path = out_dir / "article_preview.html"
+        self.db.update_run_stage(run_id, "DRAFTED", peak_rss_mb=mem.hwm_mb)
+
+        # Stage 7-8 (仅在文字质检合格后执行！): 真实 Nano Banana 视觉生产 + 真实数据图表（无真实数据则不强造）
+        ai_assets: list[VisualAsset] = self.visuals.generate_assets(
+            run_id, out_dir / "images", brief.visual_prompts
+        )
+        chart_assets: list[VisualAsset] = (
+            self.charts.render_charts(run_id, out_dir / "charts", brief.chart_specs)
+            if brief.chart_specs
+            else []
+        )
+        all_assets = ai_assets + chart_assets
+        self.db.update_run_stage(run_id, "VISUALS_READY", peak_rss_mb=get_memory_snapshot().hwm_mb)
+
+        # Stage 9-10: 严格图文交替排版 + 完整图文终审（格式合规分 + 独立编辑质量提示）
+        article_html = self.formatter.render(draft, all_assets, pack)
+        qa_report = self.qa.review(
+            run_id, draft, all_assets, article_html, pack, is_special_topic=brief.is_special_topic
+        )
+        mem = release_memory()
+        if not qa_report.passed:
+            reason = f"图文终审未通过(格式合规分={qa_report.format_compliance_score}): " + "; ".join(qa_report.hard_failures[:3])
+            cost = self.db.get_run_cost_usd(run_id)
+            m_cost = self.db.get_month_cost_usd()
+            msg = self.notifier.format_abort_message(
+                run_date=r_date, reason=reason, run_cost_usd=cost, month_cost_usd=m_cost, peak_rss_mb=mem.hwm_mb
+            )
+            self.notifier.send(msg)
+            self.db.update_run_stage(
+                run_id, "FORMATTED", status="REJECTED_QUALITY",
+                peak_rss_mb=mem.hwm_mb, error_summary=reason, finished=True,
+            )
+            return PipelineOutcome(
+                run_id=run_id, run_date=r_date, status="REJECTED_QUALITY",
+                selected_title=draft.title, qa_score=qa_report.format_compliance_score,
+                total_cost_usd=cost, peak_rss_mb=mem.hwm_mb,
+                notification_text=msg, reason=reason,
+            )
+
+        # 保存自包含高清手机端预览 HTML + 完整交付报告包（9项交付物）
+        html_path = out_dir / "mobile_preview_standalone.html"
         html_path.write_text(
-            "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'/>"
-            "<meta name='viewport' content='width=device-width,initial-scale=1'/>"
-            f"<title>{draft.title}</title></head>"
-            "<body style='max-width:430px;margin:0 auto;padding:16px;background:#FFFFFF;'>"
-            f"{article_html}</body></html>",
+            self.formatter.render_standalone_mobile_html(
+                draft, all_assets, pack,
+                qa_summary=f"格式合规分 {qa_report.format_compliance_score:.0f}（需人工复核内容质量）",
+            ),
             encoding="utf-8",
+        )
+        (out_dir / "article.md").write_text(f"# {draft.title}\n\n{draft.body_markdown}\n", encoding="utf-8")
+
+        with self.db.transaction() as conn:
+            api_rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT provider, model, stage, input_tokens, output_tokens, image_count, cost_usd, latency_ms, status "
+                    "FROM api_usage_log WHERE run_id = ? ORDER BY id ASC",
+                    (run_id,),
+                ).fetchall()
+            ]
+        delivery_report = {
+            "run_id": run_id,
+            "run_env": run_env,
+            "selected_title": draft.title,
+            "backup_titles": brief.backup_titles,
+            "all_candidate_titles": [
+                {"title": c.title, "style": c.style, "score": c.score, "passed": c.passed_compliance, "reject_reason": c.reject_reason}
+                for c in brief.all_candidates
+            ],
+            "format_compliance_score": qa_report.format_compliance_score,
+            "editorial_quality_review": qa_report.editorial_quality_review,
+            "qa_metrics": qa_report.metrics,
+            "qa_warnings": qa_report.warnings,
+            "fact_check_sources": pack.sources,
+            "fact_check_claims_count": len(pack.verified_claims),
+            "assets": [
+                {"slot_id": a.slot_id, "role": a.asset_role, "path": a.local_path, "source_type": a.source_type, "model_or_source": a.model_or_source, "caption": a.caption, "gb45438_hash": a.implicit_meta_hash}
+                for a in all_assets
+            ],
+            "api_calls": api_rows,
+            "total_cost_usd": round(self.db.get_run_cost_usd(run_id), 6),
+            "peak_rss_mb": mem.hwm_mb,
+            "standalone_mobile_html": str(html_path),
+        }
+        (out_dir / "delivery_report.json").write_text(
+            json.dumps(delivery_report, ensure_ascii=False, indent=2), encoding="utf-8"
         )
         self.db.update_run_stage(run_id, "QA_PASSED", peak_rss_mb=mem.hwm_mb)
 
@@ -327,13 +372,14 @@ class ProductionPipeline:
             draft_media_id = upload_res.draft_media_id
             final_status = "DRAFT_READY"
 
-        # 记录至 30 天去重表
+        # 按 run_env 隔离写入 30 天去重表（测试运行绝不污染生产去重）
         self.db.record_published_topic(
             topic_hash=selected_cluster.topic_hash,
             entity_fingerprint=selected_cluster.entity_fingerprint,
             title=draft.title,
             key_facts=[c["claim"][:100] for c in pack.verified_claims[:3]],
             draft_media_id=draft_media_id,
+            run_env=run_env,
         )
 
         # Stage 12: OpenClaw 通知
@@ -348,7 +394,7 @@ class ProductionPipeline:
             digest=draft.digest,
             char_count=draft.char_count,
             inline_image_count=inline_cnt,
-            qa_score=qa_report.score,
+            qa_score=qa_report.format_compliance_score,
             draft_media_id=draft_media_id,
             run_cost_usd=cost,
             month_cost_usd=m_cost,
@@ -356,12 +402,9 @@ class ProductionPipeline:
         )
         self.notifier.send(notify_msg)
         self.db.update_run_stage(
-            run_id,
-            "NOTIFIED",
-            status=final_status,
+            run_id, "NOTIFIED", status=final_status,
             draft_media_id=draft_media_id if self.allow_live_upload else None,
-            peak_rss_mb=mem.hwm_mb,
-            finished=True,
+            peak_rss_mb=mem.hwm_mb, finished=True,
         )
         return PipelineOutcome(
             run_id=run_id,
@@ -369,7 +412,7 @@ class ProductionPipeline:
             status=final_status,
             selected_title=draft.title,
             draft_media_id=draft_media_id,
-            qa_score=qa_report.score,
+            qa_score=qa_report.format_compliance_score,
             total_cost_usd=cost,
             peak_rss_mb=mem.hwm_mb,
             output_html_path=str(html_path),

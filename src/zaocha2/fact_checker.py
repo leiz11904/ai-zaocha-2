@@ -84,19 +84,57 @@ def _extract_numeric_val(raw_val: str) -> tuple[float, str]:
 
 
 class FactChecker:
-    """构建并落库可追溯证据包，校验文稿中数字是否忠实于证据包。"""
+    """构建并落库可追溯证据包，支持真实抓取一手官方原文段落，校验文稿中数字是否忠实于证据包。"""
 
     def __init__(self, db: Database, min_distinct_sources: int = 2) -> None:
         self.db = db
         self.min_distinct_sources = min_distinct_sources
 
-    def build_evidence_pack(self, run_id: str, cluster: TopicCluster) -> EvidencePack:
+    @staticmethod
+    def _fetch_official_excerpts(url: str, max_chars: int = 3200) -> list[str]:
+        """零浏览器轻量抓取一手官方页面正文段落，提供可追溯原文依据。"""
+        import httpx
+        from bs4 import BeautifulSoup
+
+        try:
+            with httpx.Client(
+                timeout=12.0,
+                follow_redirects=True,
+                headers={"User-Agent": "AI-Zaocha2-Bot/2.0 (+https://github.com/leiz11904/ai-zaocha-2)"},
+            ) as client:
+                resp = client.get(url)
+                resp.raise_for_status()
+            soup = BeautifulSoup(resp.text, "lxml")
+            for tag in soup(["script", "style", "nav", "footer", "header", "noscript"]):
+                tag.decompose()
+            excerpts: list[str] = []
+            total = 0
+            for p in soup.find_all(["p", "li", "h2", "h3"]):
+                txt = " ".join(p.get_text(" ", strip=True).split())
+                if len(txt) < 35:
+                    continue
+                excerpts.append(txt[:450])
+                total += len(txt)
+                if total >= max_chars:
+                    break
+            return excerpts
+        except Exception:
+            return []
+
+    def build_evidence_pack(
+        self,
+        run_id: str,
+        cluster: TopicCluster,
+        *,
+        fetch_live_sources: bool = False,
+    ) -> EvidencePack:
         sources: list[dict[str, str]] = []
         verified_claims: list[dict[str, str]] = []
         verified_metrics: list[VerifiedMetric] = []
         seen_urls: set[str] = set()
         seen_source_names: set[str] = set()
         has_primary = False
+        fetched_primary_paragraphs = 0
 
         for item in cluster.items:
             if item.source_url not in seen_urls:
@@ -108,53 +146,75 @@ class FactChecker:
                     {
                         "source_name": item.source_name,
                         "source_tier": item.source_tier,
+                        "source_class": getattr(item, "source_class", "official_release"),
                         "source_url": item.source_url,
                         "published_at": item.published_at,
                         "license_note": item.license_note,
                     }
                 )
 
-            text = f"{item.title}。{item.summary}".strip()
+            base_text = f"{item.title}。{item.summary}".strip()
             verified_claims.append(
                 {
-                    "claim": text[:280],
+                    "claim": base_text[:320],
                     "source_name": item.source_name,
                     "source_url": item.source_url,
+                    "evidence_type": "rss_or_api_summary",
                 }
             )
 
-            for match in METRIC_REGEX.finditer(text):
-                raw_val = match.group(1).strip()
-                num, unit = _extract_numeric_val(raw_val)
-                start = max(0, match.start() - 28)
-                end = min(len(text), match.end() + 28)
-                quote = text[start:end].strip()
-                label = quote[:24]
-                verified_metrics.append(
-                    VerifiedMetric(
-                        label=label,
-                        value=raw_val,
-                        numeric_value=num,
-                        unit=unit,
-                        source_name=item.source_name,
-                        source_url=item.source_url,
-                        quote=quote,
+            # 实时生产时，对一手官方源抓取可追溯的真实原文段落
+            full_chunks = [base_text]
+            if fetch_live_sources and item.source_tier == "primary_official" and fetched_primary_paragraphs < 12:
+                excerpts = self._fetch_official_excerpts(item.source_url)
+                for ex in excerpts[:10]:
+                    verified_claims.append(
+                        {
+                            "claim": ex,
+                            "source_name": item.source_name,
+                            "source_url": item.source_url,
+                            "evidence_type": "fetched_official_verbatim_excerpt",
+                        }
                     )
-                )
+                    full_chunks.append(ex)
+                    fetched_primary_paragraphs += 1
 
-        sufficient = len(seen_source_names) >= self.min_distinct_sources and has_primary
+            for chunk in full_chunks:
+                for match in METRIC_REGEX.finditer(chunk):
+                    raw_val = match.group(1).strip()
+                    num, unit = _extract_numeric_val(raw_val)
+                    start = max(0, match.start() - 28)
+                    end = min(len(chunk), match.end() + 28)
+                    quote = chunk[start:end].strip()
+                    verified_metrics.append(
+                        VerifiedMetric(
+                            label=quote[:28],
+                            value=raw_val,
+                            numeric_value=num,
+                            unit=unit,
+                            source_name=item.source_name,
+                            source_url=item.source_url,
+                            quote=quote,
+                        )
+                    )
+
+        # 满足 >=2 个独立信源且含一手源，或在实时抓取中已拿到 >=4 段一手官方原文依据
+        sufficient = has_primary and (
+            len(seen_source_names) >= self.min_distinct_sources
+            or (fetch_live_sources and fetched_primary_paragraphs >= 4)
+        )
         reject_reason = ""
         if not has_primary:
             reject_reason = "缺少一手官方信源（primary_official），拒绝基于二手搬运写作"
-        elif len(seen_source_names) < self.min_distinct_sources:
-            reject_reason = f"独立信源仅 {len(seen_source_names)} 个，低于最低要求 {self.min_distinct_sources} 个"
+        elif not sufficient:
+            reject_reason = f"独立信源仅 {len(seen_source_names)} 个且未抓取到足够一手官方原文段落"
 
         pack = EvidencePack(
             topic_id=cluster.cluster_id or 0,
             topic_title=cluster.cluster_title,
             sources=sources,
-            verified_claims=verified_claims,
-            verified_metrics=verified_metrics[:20],
+            verified_claims=verified_claims[:18],
+            verified_metrics=verified_metrics[:24],
             is_sufficient=sufficient,
             reject_reason=reject_reason,
         )

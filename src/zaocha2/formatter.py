@@ -87,22 +87,23 @@ class WeChatFormatter:
                     f'<span style="font-size:17px;font-weight:700;color:{ink};">{heading}</span>'
                     "</section>"
                 )
-            for p in sec.get("paragraphs", []):
-                p_text = html.escape(str(p).strip())
-                if p_text:
-                    parts.append(
-                        f'<p style="margin:0 0 14px;font-size:15px;line-height:1.78;color:{ink};">'
-                        f"{p_text}</p>"
-                    )
-            for slot_id in sec.get("image_slot_ids", []):
-                img_html = _render_img_block(str(slot_id))
+            paras = [str(p).strip() for p in sec.get("paragraphs", []) if str(p).strip()]
+            slots = [str(s).strip() for s in sec.get("image_slot_ids", []) if str(s).strip()]
+            # 严格图文交替：每段文字后最多穿插 1 张图，绝不连续堆砌多张图片
+            for p_idx, p_raw in enumerate(paras):
+                parts.append(
+                    f'<p style="margin:0 0 14px;font-size:15px;line-height:1.78;color:{ink};">'
+                    f"{html.escape(p_raw)}</p>"
+                )
+                if p_idx < len(slots):
+                    img_html = _render_img_block(slots[p_idx])
+                    if img_html:
+                        parts.append(img_html)
+            # 若该节仍有剩余配图槽位且无更多段落，仅在结论前由剩余段落承接，不连续堆叠
+            if len(slots) > len(paras) and not paras:
+                img_html = _render_img_block(slots[0])
                 if img_html:
                     parts.append(img_html)
-
-        # 若仍有未嵌入的正文图槽位，补排在结论前确保 6-9 张完整展示
-        for asset in assets:
-            if asset.asset_role != "cover" and asset.slot_id not in used_slots:
-                parts.append(_render_img_block(asset.slot_id))
 
         # 早茶结论卡片
         if draft.conclusion:
@@ -137,3 +138,48 @@ class WeChatFormatter:
         )
         parts.append("</section>")
         return "\n".join(parts)
+
+    def render_standalone_mobile_html(
+        self,
+        draft: ArticleDraft,
+        assets: list[VisualAsset],
+        pack: EvidencePack,
+        *,
+        qa_summary: str = "",
+    ) -> str:
+        """生成自包含、可直接在任意浏览器打开的手机端高清图文预览 HTML（内嵌 Base64 原图）。"""
+        import base64
+        from pathlib import Path
+
+        b64_map: dict[str, str] = {}
+        cover_b64 = ""
+        for a in assets:
+            p = Path(a.local_path)
+            if not p.exists():
+                continue
+            b64_uri = "data:image/png;base64," + base64.b64encode(p.read_bytes()).decode("ascii")
+            if a.asset_role == "cover":
+                cover_b64 = b64_uri
+            else:
+                b64_map[a.slot_id] = b64_uri
+
+        body_html = self.render(draft, assets, pack, url_map=b64_map)
+        cover_tag = (
+            f'<img src="{cover_b64}" alt="封面图" style="width:100%;height:auto;display:block;" />'
+            if cover_b64
+            else ""
+        )
+        meta_line = f"热乎的AI早茶 · 正文 {draft.char_count} 字" + (f" · {qa_summary}" if qa_summary else "")
+        return (
+            "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'/>"
+            "<meta name='viewport' content='width=device-width,initial-scale=1'/>"
+            f"<title>{html.escape(draft.title)}</title></head>"
+            "<body style='margin:0;padding:24px 12px;background:#ECEAE4;"
+            "font-family:-apple-system,BlinkMacSystemFont,PingFang SC,sans-serif;'>"
+            "<div style='max-width:430px;margin:0 auto;background:#FFFFFF;border-radius:16px;"
+            "box-shadow:0 12px 32px rgba(0,0,0,0.08);overflow:hidden;'>"
+            f"{cover_tag}<div style='padding:18px 18px 24px;'>"
+            f"<h1 style='margin:0 0 8px;font-size:21px;line-height:1.4;color:#1F242B;'>{html.escape(draft.title)}</h1>"
+            f"<p style='margin:0 0 16px;font-size:12px;color:#5B6472;'>{html.escape(meta_line)}</p>"
+            f"{body_html}</div></div></body></html>"
+        )
