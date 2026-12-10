@@ -558,12 +558,14 @@ class WeChatDraftPublisher:
         assets: list[VisualAsset],
         *,
         extra_dedup_titles: list[str] | None = None,
+        update_existing: bool = False,
     ) -> DraftUploadResult:
         """
         幂等写入草稿箱并执行官方 draft/get 回读核验：
         1. 本地 SQLite draft_media_id 幂等检查 + 线上 draft/batchget 同标题防重检查；
-        2. 断点续传复用已上传成功的封面/正文图片 URL；
-        3. 禁止传任何原创声明字段；禁止调用自动发布；自动兼容无留言权限账号(errcode=88000)。
+        2. update_existing=True 时对已有草稿执行官方 draft/update 原地更新，不新建重复草稿；
+        3. 断点续传复用已上传成功的封面/正文图片 URL；
+        4. 禁止传任何原创声明字段；禁止调用自动发布；自动兼容无留言权限账号(errcode=88000)。
         """
         self._ensure_authorized("draft/add")
         inline_assets = [a for a in assets if a.asset_role != "cover"]
@@ -580,7 +582,7 @@ class WeChatDraftPublisher:
                 if cand_mid and cand_mid != "DRY_RUN_NO_UPLOAD":
                     existing_local_mid = cand_mid
 
-        if existing_local_mid:
+        if existing_local_mid and not update_existing:
             try:
                 rb = self.verify_draft_readback(
                     existing_local_mid,
@@ -598,34 +600,36 @@ class WeChatDraftPublisher:
                 )
             except Exception as exc:
                 logger.warning("本地记录的旧草稿(%s)线上回读无效(%s)，将重新上传", existing_local_mid, exc)
+                existing_local_mid = ""
 
         # 2. 线上草稿箱同标题防重扫描
         dedup_titles = [title] + list(extra_dedup_titles or [])
-        remote_hit = self.find_existing_draft_by_titles([title])
-        if remote_hit:
-            r_mid = remote_hit["draft_media_id"]
-            rb = self.verify_draft_readback(
-                r_mid,
-                expected_title=title,
-                expected_inline_count=expected_inline_cnt,
-            )
-            self.db.update_run_stage(run_id, "UPLOADED", status="DRAFT_READY", draft_media_id=r_mid)
-            logger.info("线上草稿箱已存在同标题草稿(%s)，防重复用并完成回读核验", r_mid)
-            return DraftUploadResult(
-                draft_media_id=r_mid,
-                thumb_media_id=str(rb.get("readback_thumb_media_id", "")),
-                uploaded_inline_urls={},
-                reused_existing=True,
-                dedup_source="remote_draft_batchget",
-                readback_verification=rb,
-            )
+        if not existing_local_mid and not update_existing:
+            remote_hit = self.find_existing_draft_by_titles([title])
+            if remote_hit:
+                r_mid = remote_hit["draft_media_id"]
+                rb = self.verify_draft_readback(
+                    r_mid,
+                    expected_title=title,
+                    expected_inline_count=expected_inline_cnt,
+                )
+                self.db.update_run_stage(run_id, "UPLOADED", status="DRAFT_READY", draft_media_id=r_mid)
+                logger.info("线上草稿箱已存在同标题草稿(%s)，防重复用并完成回读核验", r_mid)
+                return DraftUploadResult(
+                    draft_media_id=r_mid,
+                    thumb_media_id=str(rb.get("readback_thumb_media_id", "")),
+                    uploaded_inline_urls={},
+                    reused_existing=True,
+                    dedup_source="remote_draft_batchget",
+                    readback_verification=rb,
+                )
         _ = dedup_titles
 
         cover = next((a for a in assets if a.asset_role == "cover"), None)
         if not cover:
             raise RuntimeError("缺少封面图资产，禁止写入草稿箱")
 
-        # 读取已有上传断点（防止中途重试时重复上传永久封面素材）
+        # 读取已有上传断点（防止中途重试或原地更新时重复上传永久封面素材和正文图）
         cached_media: dict[str, tuple[str, str]] = {}
         with self.db.transaction() as conn:
             m_rows = conn.execute(
@@ -677,7 +681,7 @@ class WeChatDraftPublisher:
                 f"草稿 HTML 渲染图片数量({len(rendered_srcs)})少于正文配图资产数({expected_inline_cnt})"
             )
 
-        # 严格构造 draft/add 负载：不设置任何原创声明字段，不调用自动发布
+        # 严格构造草稿负载：不设置任何原创声明字段，不调用自动发布
         clean_digest = digest.strip()[:52]
         article_obj: dict[str, Any] = {
             "article_type": "news",
@@ -690,43 +694,76 @@ class WeChatDraftPublisher:
             "only_fans_can_comment": 0,
         }
 
-        data: dict[str, Any] = {}
-        for attempt_add in range(3):
-            token = self.get_stable_token()
-            payload = {"articles": [article_obj]}
-            with httpx.Client(timeout=30.0) as client:
-                resp = client.post(
-                    f"{self.BASE_URL}/cgi-bin/draft/add?access_token={token}",
-                    content=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                    headers={"Content-Type": "application/json; charset=utf-8"},
+        if existing_local_mid and update_existing:
+            upd_data: dict[str, Any] = {}
+            for attempt_upd in range(3):
+                token = self.get_stable_token()
+                upd_payload = {"media_id": existing_local_mid, "index": 0, "articles": article_obj}
+                with httpx.Client(timeout=30.0) as client:
+                    resp = client.post(
+                        f"{self.BASE_URL}/cgi-bin/draft/update?access_token={token}",
+                        content=json.dumps(upd_payload, ensure_ascii=False).encode("utf-8"),
+                        headers={"Content-Type": "application/json; charset=utf-8"},
+                    )
+                    resp.raise_for_status()
+                    upd_data = resp.json()
+                errcode = int(upd_data.get("errcode", 0) or 0)
+                if errcode == 0:
+                    break
+                if errcode in (88000, 88001, 48001) and article_obj.get("need_open_comment") == 1:
+                    article_obj.pop("need_open_comment", None)
+                    article_obj.pop("only_fans_can_comment", None)
+                    continue
+                if errcode == 45004 and len(article_obj.get("digest", "")) > 34:
+                    article_obj["digest"] = clean_digest[:34]
+                    continue
+                if errcode in (40001, 40014, 42001) and attempt_upd == 0:
+                    self._token = ""
+                    continue
+                break
+            if int(upd_data.get("errcode", -1)) != 0:
+                raise RuntimeError(
+                    f"原地更新草稿失败: errcode={upd_data.get('errcode')} errmsg={upd_data.get('errmsg')}"
                 )
-                resp.raise_for_status()
-                data = resp.json()
+            draft_media_id = existing_local_mid
+        else:
+            data: dict[str, Any] = {}
+            for attempt_add in range(3):
+                token = self.get_stable_token()
+                payload = {"articles": [article_obj]}
+                with httpx.Client(timeout=30.0) as client:
+                    resp = client.post(
+                        f"{self.BASE_URL}/cgi-bin/draft/add?access_token={token}",
+                        content=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                        headers={"Content-Type": "application/json; charset=utf-8"},
+                    )
+                    resp.raise_for_status()
+                    data = resp.json()
 
-            if "media_id" in data:
+                if "media_id" in data:
+                    break
+
+                errcode = int(data.get("errcode", 0) or 0)
+                # 若公众号未开通留言权限(88000/48001)，自动降级关闭留言字段重试
+                if errcode in (88000, 88001, 48001) and article_obj.get("need_open_comment") == 1:
+                    logger.info("公众号未开通留言或无留言接口权限(errcode=%d)，自动切换为不开启留言重试", errcode)
+                    article_obj.pop("need_open_comment", None)
+                    article_obj.pop("only_fans_can_comment", None)
+                    continue
+                # 若摘要字节长度超限(45004)，自动收敛至 34 字安全长度重试
+                if errcode == 45004 and len(article_obj.get("digest", "")) > 34:
+                    logger.info("摘要字节长度触发微信 45004 限制，自动收敛至 34 字重试")
+                    article_obj["digest"] = clean_digest[:34]
+                    continue
+                if errcode in (40001, 40014, 42001) and attempt_add == 0:
+                    self._token = ""
+                    continue
                 break
 
-            errcode = int(data.get("errcode", 0) or 0)
-            # 若公众号未开通留言权限(88000/48001)，自动降级关闭留言字段重试
-            if errcode in (88000, 88001, 48001) and article_obj.get("need_open_comment") == 1:
-                logger.info("公众号未开通留言或无留言接口权限(errcode=%d)，自动切换为不开启留言重试", errcode)
-                article_obj.pop("need_open_comment", None)
-                article_obj.pop("only_fans_can_comment", None)
-                continue
-            # 若摘要字节长度超限(45004)，自动收敛至 34 字安全长度重试
-            if errcode == 45004 and len(article_obj.get("digest", "")) > 34:
-                logger.info("摘要字节长度触发微信 45004 限制，自动收敛至 34 字重试")
-                article_obj["digest"] = clean_digest[:34]
-                continue
-            if errcode in (40001, 40014, 42001) and attempt_add == 0:
-                self._token = ""
-                continue
-            break
+            if "media_id" not in data:
+                raise RuntimeError(f"写入草稿箱失败: errcode={data.get('errcode')} errmsg={data.get('errmsg')}")
+            draft_media_id = str(data["media_id"])
 
-        if "media_id" not in data:
-            raise RuntimeError(f"写入草稿箱失败: errcode={data.get('errcode')} errmsg={data.get('errmsg')}")
-
-        draft_media_id = str(data["media_id"])
         self.db.update_run_stage(
             run_id,
             "UPLOADED",

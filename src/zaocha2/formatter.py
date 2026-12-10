@@ -144,25 +144,13 @@ class WeChatFormatter:
                 "</section>"
             )
 
-        # 若仍有 1 张剩余图（如第7或第8张图），置于早茶结论卡片之后、信息来源之前
+        # 若仍有 1 张剩余图（如第7或第8张图），置于早茶结论卡片之后
         while remaining_slots:
             rem_html = _render_img_block(remaining_slots.pop(0))
             if rem_html:
                 parts.append(rem_html)
 
-        # 信息来源与参考
-        if pack.sources:
-            src_items = "".join(
-                f'<p style="margin:3px 0;font-size:12px;color:{muted};line-height:1.5;">'
-                f"· {html.escape(s['source_name'])}（{html.escape(s['published_at'][:10])}）"
-                f" — {html.escape(s['source_url'])}</p>"
-                for s in pack.sources[:6]
-            )
-            parts.append(
-                f'<section style="margin:18px 0 12px;padding-top:12px;border-top:1px dashed {border};">'
-                f'<p style="margin:0 0 6px;font-size:12px;font-weight:700;color:{muted};">信息来源与核查参考</p>'
-                f"{src_items}</section>"
-            )
+        # 注：原始信息来源与核查链接完整留存于 SQLite evidence_packs 与 delivery_report.json 备查，不在公众号正文底部展示裸链
 
         # 合规 AI 辅助声明提示条
         parts.append(
@@ -357,17 +345,7 @@ class WeChatFormatter:
             for cl in conc_lines:
                 ops.append(("text", (card_x + pad_x + 20, cy, cl, f_body, "#1F242B")))
                 cy += 44
-            y += c_h + 26
-
-        if pack.sources:
-            ops.append(("text", (card_x + pad_x, y, "信息来源与核查参考", f_badge, "#5B6472")))
-            y += 36
-            for s in pack.sources[:5]:
-                s_txt = f"· {s['source_name']} ({s['published_at'][:10]}) {s['source_url']}"
-                for sl in _wrap(s_txt, f_small, content_w):
-                    ops.append(("text", (card_x + pad_x, y, sl, f_small, "#5B6472")))
-                    y += 30
-                y += 6
+            y += c_h + 12
 
         y += 14
         for nl in _wrap(self.ai_notice, f_small, content_w):

@@ -379,6 +379,11 @@ def test_end_to_end_publish_existing_zero_ai_cost_and_readback(
                 mid = "WX_REAL_DRAFT_MEDIA_ID_20261210"
                 wechat_state["drafts"][mid] = art
                 return _FakeResponse({"media_id": mid})
+            if "/cgi-bin/draft/update" in url:
+                body = json.loads(kwargs["content"].decode("utf-8"))
+                mid = body["media_id"]
+                wechat_state["drafts"][mid] = body["articles"]
+                return _FakeResponse({"errcode": 0, "errmsg": "ok"})
             if "/cgi-bin/draft/get" in url:
                 body = json.loads(kwargs["content"].decode("utf-8"))
                 mid = body["media_id"]
@@ -413,6 +418,9 @@ def test_end_to_end_publish_existing_zero_ai_cost_and_readback(
         ]
     )
     assert rc == 0
+
+    uploaded_html = (run_dir / "wechat_uploaded_content.html").read_text(encoding="utf-8")
+    assert "信息来源与核查参考" not in uploaded_html
 
     report = json.loads((run_dir / "wechat_upload_report.json").read_text(encoding="utf-8"))
     assert report["status"] == "DRAFT_READY"
@@ -461,3 +469,18 @@ def test_end_to_end_publish_existing_zero_ai_cost_and_readback(
     assert report2["wechat_draft_upload"]["reused_existing_draft"] is True
     assert wechat_state["draft_add_calls"] == calls_before_retry
     assert report2["official_readback_verification"]["verified"] is True
+
+    # 测试原地更新 (--update-existing -> draft/update)：复用已有图片缓存，0 新增图片上传，0 新建草稿
+    report3 = publish_existing_run(
+        AppConfig.load(data_dir=tmp_path),
+        db,
+        run_id=run_id,
+        allow_live_upload=True,
+        send_notify=False,
+        update_existing=True,
+    )
+    assert report3["wechat_draft_upload"]["draft_media_id"] == "WX_REAL_DRAFT_MEDIA_ID_20261210"
+    assert wechat_state["upload_cover_calls"] == 1
+    assert wechat_state["upload_inline_calls"] == 7
+    assert wechat_state["draft_add_calls"] == calls_before_retry
+    assert report3["official_readback_verification"]["verified"] is True

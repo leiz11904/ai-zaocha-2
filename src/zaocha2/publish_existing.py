@@ -564,6 +564,7 @@ def publish_existing_run(
     title_override: str = "",
     allow_live_upload: bool = False,
     send_notify: bool = False,
+    update_existing: bool = False,
 ) -> dict[str, Any]:
     """
     复用指定成品目录直接完成修订、审计、公众号草稿箱上传、官方回读校验及个人微信通知。
@@ -614,7 +615,7 @@ def publish_existing_run(
     local_preview_html = formatter.render(draft, raw_assets, pack)
 
     # 同步更新本地成品目录中的 article.md、自包含 HTML 与数据库标题，保证本地与线上草稿完全一致
-    if revision.title_changed or revision.body_changed or revision.digest_changed:
+    if update_existing or revision.title_changed or revision.body_changed or revision.digest_changed:
         (resolved_dir / "article.md").write_text(
             f"# {draft.title}\n\n{draft.body_markdown}\n", encoding="utf-8"
         )
@@ -663,6 +664,7 @@ def publish_existing_run(
         html_renderer=_render_wechat_html,
         assets=prepared_assets,
         extra_dedup_titles=[revision.original_title],
+        update_existing=update_existing,
     )
     if uploaded_html_holder["html"]:
         (resolved_dir / "wechat_uploaded_content.html").write_text(

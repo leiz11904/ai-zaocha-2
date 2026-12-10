@@ -143,6 +143,7 @@ def main(argv: list[str] | None = None) -> int:
     p_pub.add_argument("--run-dir", type=Path, default=None, help="既有成品目录路径，如 /var/lib/zaocha2/runs/run-2026-12-10-live-prod-v3")
     p_pub.add_argument("--title", default="", help="可选手动覆盖标题（默认自动修订免费用/白嫖等易误解付费权益表述）")
     p_pub.add_argument("--allow-live-upload", action="store_true", help="明确授权上传微信公众号素材与写入草稿箱")
+    p_pub.add_argument("--update-existing", action="store_true", help="若线上草稿已存在，通过官方 draft/update 原地更新排版而不新建草稿")
     p_pub.add_argument("--send-notify", action="store_true", help="明确启用 OpenClaw 个人微信完成通知")
 
     # 6. 成本与资源（内存+磁盘）状态查询
@@ -274,6 +275,7 @@ def main(argv: list[str] | None = None) -> int:
             title_override=args.title,
             allow_live_upload=args.allow_live_upload,
             send_notify=args.send_notify,
+            update_existing=args.update_existing,
         )
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return 0 if report.get("status") == "DRAFT_READY" else 1

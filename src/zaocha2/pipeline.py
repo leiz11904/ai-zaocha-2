@@ -250,8 +250,19 @@ class ProductionPipeline:
         text_qa: QAReport | None = None
         feedback = ""
 
+        from zaocha2.publish_existing import revise_paid_perk_article
+
+        self.db.reconcile_stale_running_runs(active_run_id=run_id, min_age_seconds=300)
         for attempt in range(1, self.max_qa_retries + 2):
             draft = self.writer.write(run_id, brief, pack, revision_feedback=feedback)
+            rev = revise_paid_perk_article(
+                run_id,
+                draft,
+                backup_titles=brief.backup_titles,
+                compliance=self.compliance,
+            )
+            brief.selected_title = draft.title
+            brief.backup_titles = rev.revised_backup_titles
             text_qa = self.qa.review_text_only(
                 run_id, draft, pack, is_special_topic=brief.is_special_topic
             )
@@ -421,17 +432,30 @@ class ProductionPipeline:
         # Stage 11: 公众号上传（仅在明确授权 allow_live_upload=True 时调用真实接口）
         draft_media_id = "DRY_RUN_NO_UPLOAD"
         final_status = "DRY_RUN_PASSED"
+        rb_summary = ""
         if self.allow_live_upload:
+            prepared_assets, _asset_audit = self.publisher.audit_and_prepare_assets(
+                run_id,
+                all_assets,
+                upload_cache_dir=out_dir / "wechat_upload_ready",
+                article_html_preview=article_html,
+            )
             upload_res = self.publisher.publish_draft_idempotent(
                 run_id=run_id,
                 title=draft.title,
                 digest=draft.digest,
                 author="AI早茶",
-                html_renderer=lambda umap: self.formatter.render(draft, all_assets, pack, url_map=umap),
-                assets=all_assets,
+                html_renderer=lambda umap: self.formatter.render(draft, prepared_assets, pack, url_map=umap),
+                assets=prepared_assets,
             )
             draft_media_id = upload_res.draft_media_id
             final_status = "DRAFT_READY"
+            rb = upload_res.readback_verification
+            if rb.get("verified"):
+                rb_summary = (
+                    f"通过（标题一致 | 封面 {str(rb.get('readback_thumb_media_id', ''))[:16]}... | "
+                    f"正文微信图 {rb.get('readback_mmbiz_image_count', 0)} 张）"
+                )
 
         # 按 run_env 隔离写入 30 天去重表（测试运行绝不污染生产去重）
         self.db.record_published_topic(
@@ -460,6 +484,7 @@ class ProductionPipeline:
             run_cost_usd=cost,
             month_cost_usd=m_cost,
             peak_rss_mb=mem.hwm_mb,
+            readback_summary=rb_summary,
         )
         self.notifier.send(notify_msg)
         self.db.update_run_stage(
