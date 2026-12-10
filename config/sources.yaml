@@ -1,10 +1,11 @@
-# 热乎的AI早茶 2.0 — 高价值热点信源配置（产品/开源/编程工具/AI硬件/会员权益/成本/真实社区热度）
-# 严格控制学术论文在候选池中的占比 <= 10%，拒绝学术灌水与媒体转载刷分
+# 热乎的AI早茶 2.0 — 国内外一手高价值信源配置
+# 明确区分 4 类信源：official_release(官方发布) / hands_on_review(独立实测) / community_discussion(第三方社区文章) / reprint_signal(转载资讯线索)
+# 严格控制学术论文在候选池中的占比 <= 10%
 collection:
   lookback_hours: 72
-  cn_lookback_hours: 48
-  max_items_per_source: 15
-  max_total_items: 120
+  cn_lookback_hours: 72
+  max_items_per_source: 12
+  max_total_items: 140
   max_academic_ratio: 0.10
   max_academic_items: 6
   request_timeout_sec: 10
@@ -12,11 +13,12 @@ collection:
   user_agent: "AI-Zaocha2-Bot/2.0 (+https://github.com/leiz11904/ai-zaocha-2)"
 
 sources:
-  # 一、AI产品发布、会员权益、硬件与官方一手源
+  # 一、海外官方一手发布（official_release）
   - name: "Google AI Blog"
     url: "https://blog.google/technology/ai/rss/"
     type: "rss"
     tier: "primary_official"
+    source_class: "official_release"
     category: "product_release"
     weight: 1.0
     max_items: 10
@@ -27,6 +29,7 @@ sources:
     url: "https://deepmind.google/blog/rss.xml"
     type: "rss"
     tier: "primary_official"
+    source_class: "official_release"
     category: "model_release"
     weight: 1.0
     max_items: 8
@@ -37,6 +40,7 @@ sources:
     url: "https://openai.com/news/rss.xml"
     type: "rss"
     tier: "primary_official"
+    source_class: "official_release"
     category: "product_release"
     weight: 1.0
     max_items: 10
@@ -47,9 +51,10 @@ sources:
     url: "https://blogs.nvidia.com/feed/"
     type: "rss"
     tier: "primary_official"
+    source_class: "official_release"
     category: "ai_hardware"
     weight: 1.0
-    max_items: 10
+    max_items: 8
     require_ai_filter: true
     lang: "en"
     license_note: "NVIDIA 官方 AI 硬件、GB10/Blackwell 与推理加速博客"
@@ -58,30 +63,144 @@ sources:
     url: "https://huggingface.co/blog/feed.xml"
     type: "rss"
     tier: "primary_official"
+    source_class: "official_release"
     category: "open_source_model"
     weight: 0.95
-    max_items: 10
+    max_items: 8
     lang: "en"
-    license_note: "Hugging Face 开源模型与实测技术博客"
+    license_note: "Hugging Face 官方技术博客"
 
-  # 二、开源热门模型与 AI 编程工具 / 本地推理 Release
+  # 二、国内 AI 一手官方发布（覆盖 DeepSeek / 千问 / MiniMax / 智谱 / 阶跃星辰 / Kimi / 魔搭 / 豆包 / 腾讯混元）
+  - name: "Qwen Official Blog"
+    url: "https://qwenlm.github.io/blog/index.xml"
+    type: "rss"
+    tier: "primary_official"
+    source_class: "official_release"
+    category: "open_source_model"
+    weight: 1.0
+    max_items: 6
+    lang: "en"
+    license_note: "阿里通义千问官方技术博客"
+
+  - name: "DeepSeek Official (HF)"
+    url: "https://huggingface.co/api/models?author=deepseek-ai&sort=lastModified&direction=-1&limit=6"
+    type: "hf_author_api"
+    tier: "primary_official"
+    source_class: "official_release"
+    category: "open_source_model"
+    weight: 1.0
+    max_items: 4
+    lang: "en"
+    license_note: "DeepSeek 官方开源模型仓库动态"
+
+  - name: "Qwen Official (HF)"
+    url: "https://huggingface.co/api/models?author=Qwen&sort=lastModified&direction=-1&limit=6"
+    type: "hf_author_api"
+    tier: "primary_official"
+    source_class: "official_release"
+    category: "open_source_model"
+    weight: 1.0
+    max_items: 4
+    lang: "en"
+    license_note: "通义千问官方开源模型仓库动态"
+
+  - name: "MiniMax Official (HF)"
+    url: "https://huggingface.co/api/models?author=MiniMaxAI&sort=lastModified&direction=-1&limit=5"
+    type: "hf_author_api"
+    tier: "primary_official"
+    source_class: "official_release"
+    category: "open_source_model"
+    weight: 0.95
+    max_items: 3
+    lang: "en"
+    license_note: "MiniMax 官方开源模型仓库动态"
+
+  - name: "Zhipu Official (HF)"
+    url: "https://huggingface.co/api/models?author=zai-org&sort=lastModified&direction=-1&limit=5"
+    type: "hf_author_api"
+    tier: "primary_official"
+    source_class: "official_release"
+    category: "open_source_model"
+    weight: 0.95
+    max_items: 3
+    lang: "en"
+    license_note: "智谱清言/GLM 官方开源模型仓库动态"
+
+  - name: "StepFun Official (HF)"
+    url: "https://huggingface.co/api/models?author=stepfun-ai&sort=lastModified&direction=-1&limit=5"
+    type: "hf_author_api"
+    tier: "primary_official"
+    source_class: "official_release"
+    category: "open_source_model"
+    weight: 0.95
+    max_items: 3
+    lang: "en"
+    license_note: "阶跃星辰官方开源模型仓库动态"
+
+  - name: "Kimi Moonshot Official (HF)"
+    url: "https://huggingface.co/api/models?author=moonshotai&sort=lastModified&direction=-1&limit=5"
+    type: "hf_author_api"
+    tier: "primary_official"
+    source_class: "official_release"
+    category: "open_source_model"
+    weight: 0.95
+    max_items: 3
+    lang: "en"
+    license_note: "月之暗面 Kimi 官方开源模型仓库动态"
+
+  - name: "ByteDance Doubao Seed (HF)"
+    url: "https://huggingface.co/api/models?author=ByteDance-Seed&sort=lastModified&direction=-1&limit=5"
+    type: "hf_author_api"
+    tier: "primary_official"
+    source_class: "official_release"
+    category: "open_source_model"
+    weight: 0.95
+    max_items: 3
+    lang: "en"
+    license_note: "字节豆包 Seed 官方开源模型仓库动态"
+
+  - name: "Tencent Hunyuan Official (HF)"
+    url: "https://huggingface.co/api/models?author=tencent&sort=lastModified&direction=-1&limit=5"
+    type: "hf_author_api"
+    tier: "primary_official"
+    source_class: "official_release"
+    category: "open_source_model"
+    weight: 0.95
+    max_items: 3
+    lang: "en"
+    license_note: "腾讯混元官方开源模型仓库动态"
+
+  - name: "ModelScope ms-swift Releases"
+    url: "https://github.com/modelscope/ms-swift/releases.atom"
+    type: "rss"
+    tier: "open_source_release"
+    source_class: "official_release"
+    category: "open_source_model"
+    weight: 0.90
+    max_items: 3
+    lang: "en"
+    license_note: "魔搭社区官方微调与推理框架发布"
+
+  # 三、开源热门模型与 AI 编程工具 / 本地推理 Release（official_release）
   - name: "Hugging Face Trending Models"
     url: "https://huggingface.co/api/models?sort=trendingScore&direction=-1&limit=15"
     type: "hf_trending_api"
     tier: "open_source_release"
+    source_class: "official_release"
     category: "open_source_model"
     weight: 1.0
-    max_items: 12
+    max_items: 10
     lang: "en"
-    license_note: "Hugging Face 官方公开 API 热门趋势模型（含真实 likes / downloads / trendingScore）"
+    license_note: "Hugging Face 热门趋势模型（区分发布/更新/采集时间）"
 
   - name: "GitHub Claude Code Releases"
     url: "https://github.com/anthropics/claude-code/releases.atom"
     type: "rss"
     tier: "open_source_release"
+    source_class: "official_release"
     category: "coding_tool"
     weight: 0.95
-    max_items: 5
+    max_items: 3
     lang: "en"
     license_note: "Anthropic Claude Code 官方版本发布"
 
@@ -89,9 +208,10 @@ sources:
     url: "https://github.com/openai/codex/releases.atom"
     type: "rss"
     tier: "open_source_release"
+    source_class: "official_release"
     category: "coding_tool"
     weight: 0.95
-    max_items: 5
+    max_items: 3
     lang: "en"
     license_note: "OpenAI Codex CLI 官方版本发布"
 
@@ -99,9 +219,10 @@ sources:
     url: "https://github.com/ollama/ollama/releases.atom"
     type: "rss"
     tier: "open_source_release"
+    source_class: "official_release"
     category: "local_inference"
     weight: 0.95
-    max_items: 5
+    max_items: 3
     lang: "en"
     license_note: "Ollama 本地部署工具官方版本发布"
 
@@ -109,74 +230,70 @@ sources:
     url: "https://github.com/vllm-project/vllm/releases.atom"
     type: "rss"
     tier: "open_source_release"
+    source_class: "official_release"
     category: "local_inference"
     weight: 0.95
-    max_items: 5
+    max_items: 3
     lang: "en"
     license_note: "vLLM 推理引擎官方版本发布"
 
-  - name: "GitHub llama.cpp Releases"
-    url: "https://github.com/ggml-org/llama.cpp/releases.atom"
-    type: "rss"
-    tier: "open_source_release"
-    category: "local_inference"
-    weight: 0.90
-    max_items: 5
-    lang: "en"
-    license_note: "llama.cpp 边缘/本地推理官方版本发布"
-
-  # 三、真实社区讨论热度与工程师一线实测（含真实 points / comments，拒绝转载数刷分）
+  # 四、独立实测与第三方社区真实热度（hands_on_review / community_discussion）
   - name: "Hacker News AI Real Heat"
     url: "https://hn.algolia.com/api/v1/search_by_date?tags=story&numericFilters=points>60&hitsPerPage=50"
     type: "hn_algolia_api"
     tier: "community_real_heat"
+    source_class: "community_discussion"
     category: "community_discussion"
     weight: 1.0
-    max_items: 18
+    max_items: 15
     require_ai_filter: true
     lang: "en"
-    license_note: "Hacker News 真实高赞与高讨论度线索（含真实 points 与 num_comments）"
+    license_note: "Hacker News 第三方社区真实高赞与高讨论线索"
 
   - name: "Simon Willison AI Engineering"
     url: "https://simonwillison.net/atom/everything/"
     type: "rss"
     tier: "community_real_heat"
+    source_class: "hands_on_review"
     category: "hands_on_review"
     weight: 0.95
-    max_items: 10
+    max_items: 8
     require_ai_filter: true
     lang: "en"
-    license_note: "一线 AI 工程师实测、编程 Agent、定价与工具评测"
+    license_note: "一线 AI 工程师独立实测与工具评测"
 
-  # 四、国内 AI 热度信号（仅保留 AI 条目做中文热点线索，禁止照搬正文）
+  # 五、中文资讯线索（reprint_signal，明确区分转载/线索，不作为一手依据）
   - name: "量子位"
     url: "https://www.qbitai.com/feed"
     type: "rss"
     tier: "cn_signal"
+    source_class: "reprint_signal"
     category: "cn_product_signal"
-    weight: 0.75
-    max_items: 10
+    weight: 0.70
+    max_items: 8
     lang: "zh"
-    license_note: "仅作中文 AI 关注度线索，须回溯一手源核验"
+    license_note: "中文 AI 资讯线索（须回溯一手官方源核验）"
 
   - name: "36氪 AI"
     url: "https://36kr.com/feed"
     type: "rss"
     tier: "cn_signal"
+    source_class: "reprint_signal"
     category: "cn_product_signal"
-    weight: 0.70
-    max_items: 8
+    weight: 0.65
+    max_items: 6
     require_ai_filter: true
     lang: "zh"
-    license_note: "仅作中文 AI 产品与商业动态线索，须回溯一手源核验"
+    license_note: "中文 AI 商业与产品资讯线索（须回溯一手官方源核验）"
 
-  # 五、学术前沿（严格限流：全局占比 <= 10%，且最多保留 6 条）
+  # 六、学术前沿（academic，严格限流 <=10%）
   - name: "arXiv cs.AI"
     url: "https://rss.arxiv.org/rss/cs.AI"
     type: "rss"
     tier: "academic"
+    source_class: "official_release"
     category: "academic_paper"
     weight: 0.55
     max_items: 6
     lang: "en"
-    license_note: "学术预印本，仅作高价值工程突破补充，严格限流 <=10%"
+    license_note: "学术预印本，严格限流 <=10%"

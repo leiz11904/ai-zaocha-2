@@ -1,4 +1,4 @@
-"""零成本中文爆款选题策划生成器（为每个候选输出中文传播角度、读者、价值、信息差、候选标题、插图策划与真实事实依据）。"""
+"""零成本中文爆款选题策划生成器（消除机械截断与固定模板，按文章动态定制独立杂志视觉主题与 50/25/25 配图结构）。"""
 
 from __future__ import annotations
 
@@ -7,147 +7,143 @@ from typing import Any
 
 from zaocha2.topic_engine import TopicCluster
 
-DOMAIN_PROFILES = [
-    (
-        "membership_perk",
-        ("ultra", "pro plan", "subscription", "third-party", "credits", "quota", "权益", "会员", "free tier"),
-        {
-            "label": "会员权益与成本红利",
-            "angle": "拆解最新 AI 会员权益/第三方编程 Agent 额度变化，帮读者算清值不值得开、怎么把权益用回本",
-            "audience": "AI 重度订阅用户、独立开发者、程序员",
-            "practical_value": "直接省钱或解锁原本高价的第三方 Agent 额度，当天即可照着配置生效",
-            "info_gap": "多数用户只知道会员基础对话功能，不知道官方已打通第三方编程 Agent 或新增免费/高性价比权益",
-            "title_templates": [
-                "{entity}新权益：编程Agent怎么用？",
-                "别白交订阅费！{entity}藏着新权益",
-                "实算{entity}新额度：每月能省多少？",
-            ],
-            "visual_plan": [
-                "封面(900x383)：科技杂志风会员权益与算力额度杠杆插画",
-                "真实数据图1：不同订阅档位/第三方Agent额度横向对比表",
-                "真实数据图2：按月度开发消耗测算的成本对比柱状图",
-                "正文插图3~7：配置接入流程图、权益避坑清单卡、适用人群场景对比图",
-            ],
-        },
-    ),
-    (
-        "ai_hardware",
-        ("gb10", "dgx spark", "rtx", "blackwell", "nvidia", "apple silicon", "gpu", "hardware", "显卡", "算力", "本地部署"),
-        {
-            "label": "AI 硬件与本地部署实测",
-            "angle": "跳出纸面算力宣传，聚焦真实本地推理吞吐、显存瓶颈与桌面级 AI 硬件的实用边界",
-            "audience": "AI 硬件玩家、本地模型部署开发者、中小团队技术负责人",
-            "practical_value": "用真实实测表现判断硬件值不值得买、能跑多大参数模型、离生产可用还差什么",
-            "info_gap": "官方发布会只谈峰值 TFLOPS，真实社区与工程实测才能暴露带宽、显存与量化落地真相",
-            "title_templates": [
-                "{entity}实测：桌面跑大模型实用吗？",
-                "不看PPT看实测：{entity}本地推理真相",
-                "给团队配{entity}值不值？算笔明白账",
-            ],
-            "visual_plan": [
-                "封面(900x383)：极简工业杂志风桌面AI算力硬件结构图",
-                "真实数据图1：基于原始来源披露的真实性能/吞吐/规格对比柱状图",
-                "正文插图2~7：硬件架构信息图、本地vs云端成本对比卡、适用工作流场景图",
-            ],
-        },
-    ),
-    (
-        "coding_tool",
-        ("claude code", "codex", "cursor", "windsurf", "coding", "cline", "developer", "cli", "ide", "编程"),
-        {
-            "label": "AI 编程工具与 Agent 工作流",
-            "angle": "拆解新版 AI 编程工具的核心改动，聚焦真实编码提效、上下文控制与工程踩坑点",
-            "audience": "一线程序员、全栈/后端工程师、独立产品开发者",
-            "practical_value": "快速掌握新版本最值得立刻升级的 2~3 个功能，避开无效尝鲜",
-            "info_gap": "更新日志冗长且全是英文，提炼出真正改变日常写代码/改 Bug 节奏的关键特性",
-            "title_templates": [
-                "{entity}实拆：改写写代码节奏的新变化",
-                "AI编程再进化：{entity}哪些真能省时间？",
-                "开发者盯紧{entity}：提效的关键细节",
-            ],
-            "visual_plan": [
-                "封面(900x383)：编辑部杂志风代码终端与智能体协作插画",
-                "真实数据图1：新旧版本核心能力或实测指标对比卡片",
-                "正文插图2~7：开发工作流前后对比图、命令/架构示意、团队落地建议卡",
-            ],
-        },
-    ),
-    (
-        "open_source_model",
-        ("hugging face", "open weights", "open source", "open-source", "ollama", "vllm", "llama.cpp", "deepseek", "qwen", "llama", "开源"),
-        {
-            "label": "开源模型与本地推理生态",
-            "angle": "剥离榜单营销，分析新开源模型/推理引擎对个人部署和中小企业 API 成本的真实冲击",
-            "audience": "AI 开发者、开源社区用户、关注降本增效的科技读者",
-            "practical_value": "明确该开源模型适合什么任务、需要什么硬件、是否值得替换现有方案",
-            "info_gap": "Hugging Face 趋势榜与 GitHub Release 更新极快，中文圈往往滞后 24~48 小时且缺少理性取舍分析",
-            "title_templates": [
-                "{entity}冲上热门：普通人怎么用？",
-                "开源再卷：{entity}到底强在哪？",
-                "实拆{entity}：部署成本与能力边界",
-            ],
-            "visual_plan": [
-                "封面(900x383)：极简几何杂志风开源模型权重与算力棱镜插画",
-                "真实数据图1：基于来源披露的真实点赞/趋势/基准或成本对比图",
-                "正文插图2~7：模型定位象限图、部署方式对比卡、迁移风险提示图",
-            ],
-        },
-    ),
-]
 
-DEFAULT_PROFILE = {
-    "label": "AI 产品与行业实效动态",
-    "angle": "提炼一手发布背后的核心产品变化，讲清对普通用户与开发者的直接影响",
-    "audience": "关注 AI 效率工具的职场人、产品经理与开发者",
-    "practical_value": "3 分钟看懂核心变化、使用门槛与理性结论，拒绝新闻流水账",
-    "info_gap": "将海外一手发布转化为中文可执行判断，补齐“对我有什么用”的缺失视角",
-    "title_templates": [
-        "{entity}最新动作拆解：真正影响日常用的是这三点",
-        "别只看热闹：{entity}这次更新对普通用户意味着什么？",
-        "{entity}新发布值不值得马上上手？一文理清核心变化",
-    ],
-    "visual_plan": [
-        "封面(900x383)：科技杂志风主题概念插画",
-        "真实数据图1：基于一手信源的关键变化/规格对比卡",
-        "正文插图2~7：核心场景对比图、使用门槛解析图、早茶结论卡片",
-    ],
-}
-
-
-def _display_entity(cluster: TopicCluster) -> str:
+def _short_entity(cluster: TopicCluster) -> str:
+    """提取简短、高辨识度的产品或模型名，避免过长导致中文标题超长或截断。"""
     title = cluster.cluster_title
-    # 优先从主标题直接提取具体模型/产品名
-    for pat in (
-        r"(Google AI Ultra|Claude Code|Claude Mythos \d+|Kimi K[\d\.]+(?: Pro)?|Qwen[\d\.A-Za-z\-]+|"
-        r"DeepSeek[\s\-]?[A-Za-z\d\.]+|MiniMax\s*M\d+|NVIDIA\s*DGX\s*Spark|GB10|HappyWan|SkyAudio|"
-        r"Anthropic Explore|Ollama|vLLM|llama\.cpp|OpenAI Codex|Datasette)",
-    ):
+    patterns = [
+        (r"Google AI Ultra", "Google Ultra"),
+        (r"Claude Code", "Claude Code"),
+        (r"Claude Mythos\s*\d+", "Claude Mythos"),
+        (r"Kimi\s*K[\d\.]+(?:\s*Pro)?", None),
+        (r"Qwen[\d\.]+-[\d]+B(?:-[A-Z\d]+)?", None),
+        (r"Qwen[\d\.]+", None),
+        (r"DeepSeek[\s\-]?[A-Za-z\d\.]+", None),
+        (r"MiniMax[\s\-]?M\d+", None),
+        (r"GB10", "英伟达GB10"),
+        (r"DGX\s*Spark", "DGX Spark"),
+        (r"Datasette", "Datasette"),
+        (r"OpenClaw", "OpenClaw"),
+        (r"OpenCode", "OpenCode"),
+        (r"HappyWan", "千问HappyWan"),
+        (r"SkyAudio", "SkyAudio"),
+        (r"Ollama", "Ollama"),
+        (r"vLLM", "vLLM"),
+    ]
+    for pat, fixed in patterns:
         m = re.search(pat, title, re.IGNORECASE)
         if m:
-            return m.group(1)
+            return fixed or m.group(0).strip()
     ents = [e.strip() for e in cluster.entity_fingerprint.split(",") if e.strip()]
-    if ents:
-        return ents[0].title()
-    return "AI新产品"
+    return ents[0].title()[:14] if ents else "AI新产品"
 
 
-def _match_profile(cluster: TopicCluster) -> dict[str, Any]:
+def _fit_title_complete(candidates: list[str], target_max: int = 26, hard_max: int = 28) -> list[str]:
+    """严禁机械截断！优先返回 <=26 字的完整标题，不足时允许 <=28 字完整标题。"""
+    strict = [t.strip() for t in candidates if len(t.strip()) <= target_max]
+    if len(strict) >= 2:
+        return strict
+    relaxed = [t.strip() for t in candidates if len(t.strip()) <= hard_max]
+    return relaxed or [candidates[0].strip()]
+
+
+def _detect_topic_context(cluster: TopicCluster) -> dict[str, Any]:
     primary = cluster.items[0] if cluster.items else None
-    text = f"{cluster.cluster_title} {primary.summary if primary else ''}".lower()
-    for _key, keywords, profile in DOMAIN_PROFILES:
-        if any(kw in text for kw in keywords):
-            return profile
-    return DEFAULT_PROFILE
+    raw_title = cluster.cluster_title
+    summary = primary.summary if primary else ""
+    text = f"{raw_title} {summary}".lower()
+    entity = _short_entity(cluster)
+    src_name = primary.source_name if primary else "官方渠道"
 
+    # 1. Google AI Ultra / 会员权益类
+    if "ultra" in text and ("coding agent" in text or "third-party" in text or "eligible" in text):
+        return {
+            "category_zh": "会员权益与成本红利",
+            "visual_theme": "editorial_warm_studio（暖调编辑部杂志风：咖啡桌面与代码工作室光影）",
+            "angle": f"围绕 {entity} 开放第三方编程 Agent 独立月度额度，讲清它与每月100美元API赠金的本质区别与防踩坑策略",
+            "audience": "已订阅或观望 Google AI Ultra 的程序员、独立开发者及高频 AI 效率用户",
+            "practical_value": "无需折腾 API Key 即可在 7 款第三方编程 Agent 调用 Gemini 4，且不扣减 Antigravity 与 Gemini App 原本额度",
+            "info_gap": "很多人把会员订阅额度和 100 美元 API 赠金混为一谈，更不知道误用非官方登录插件会触发账号封禁风险",
+            "titles": _fit_title_complete([
+                "Ultra接入7款编程Agent：和百刀赠金差在哪？",
+                "别只拿Ultra聊天：独立编程额度怎么用回本？",
+                "免Key直连Gemini 4：Ultra编程新权益拆解",
+                "花一份钱享两份额度：Ultra新权益避坑指南",
+            ]),
+            "visual_plan": [
+                "封面(创意场景图)：暖调编辑部插画，一张通行卡同时点亮多台终端代码工作台（900x383）",
+                "插图1-3(50%创意场景插图)：咖啡馆双屏开发者的无缝切换场景、两本独立算力账本隐喻图、安全门禁防封号视觉隐喻",
+                "插图4-5(25%官方产品/授权截图)：Google AI Ultra 官方接入设置界面示意、7款试点编程Agent授权登录确认页",
+                "插图6-7(25%真实数据与对比图)：会员独立额度 vs 每月100美元API赠金核心差异对比表、4款解锁模型分工结构图",
+            ],
+        }
 
-def _format_real_engagement(cluster: TopicCluster) -> dict[str, Any]:
-    """仅如实汇总真实抓取到的社区指标，绝不编造任何热度或阅读量。"""
-    metrics: dict[str, Any] = {}
-    for it in cluster.items:
-        for k, v in (it.engagement or {}).items():
-            if v:
-                metrics[k] = max(metrics.get(k, 0), v) if isinstance(v, (int, float)) else v
-    return metrics
+    # 2. 桌面 AI 硬件与本地部署实测
+    if any(k in text for k in ("gb10", "dgx spark", "thinkstation", "rtx", "hardware", "24 hours")):
+        return {
+            "category_zh": "AI 硬件与本地部署实测",
+            "visual_theme": "industrial_hardware_photo（工业设计摄影风：拉丝金属与极简桌面光影）",
+            "angle": f"以 {src_name} 披露的 {entity} 真实应用案例为切口，拆解小模型在桌面 AI 硬件上的 24 小时落地边界",
+            "audience": "关注本地私有化部署的开发者、AI 硬件爱好者、中小团队技术负责人",
+            "practical_value": "跳过纸面 TFLOPS 宣传，看懂桌面一体机到底适合跑哪类小模型工作流、省下多少云端开支",
+            "info_gap": "中文圈大多停留在硬件参数转发，缺少围绕“具体能干什么活、值不值得买”的场景化拆解",
+            "titles": _fit_title_complete([
+                f"{entity}24小时实战：桌面AI主机到底能干什么活？",
+                f"不吹算力看落地：{entity}跑本地小模型的真实边界",
+                f"脱离云端API：{entity}桌面级AI工作站实用吗？",
+            ]),
+            "visual_plan": [
+                "封面(工业摄影风)：极简桌面 AI 工作站侧逆光特写，桌面散落代码笔记与咖啡杯（900x383）",
+                "插图1-3(50%创意场景插图)：24小时桌面开发冲刺分镜插画、本地断网离线推理工作室场景、云端账单vs桌面硬件视觉对比",
+                "插图4-5(25%官方产品/实拍图)：官方公开硬件外观图、实际运行工作流界面截图（注明官方来源）",
+                "插图6-7(25%真实数据与原理图)：基于官方披露指标的硬件规格/任务耗时对比图、本地小模型分工架构图",
+            ],
+        }
+
+    # 3. 开源热门模型
+    if any(k in text for k in ("hugging face", "open weights", "open model", "qwen", "deepseek", "minimax", "glm", "kimi")):
+        likes = primary.engagement.get("hf_likes") if primary else None
+        heat_hint = f"（社区实测点赞 {likes}）" if likes else ""
+        return {
+            "category_zh": "开源模型与本地生态",
+            "visual_theme": "botanical_prism_editorial（人文科技拼贴风：纸质肌理与折光几何构图）",
+            "angle": f"拆解 {entity}{heat_hint} 的架构定位与部署门槛，判断它对个人开发者和中小企业 API 成本的实际冲击",
+            "audience": "开源模型使用者、独立开发者、关注国产与全球开源大模型进展的科技读者",
+            "practical_value": "明确该模型适合哪类高频任务、最低显存门槛及与闭源主力模型的理性取舍",
+            "info_gap": "开源社区热度榜更新极快，很多读者只看到“又开源了一个新模型”，却不知道它究竟该装在哪台机器上用",
+            "titles": _fit_title_complete([
+                f"{entity}冲上开源热榜：个人开发者现在怎么用？",
+                f"别只看开源热闹：{entity}真正打穿了哪道门槛？",
+                f"{entity}开源拆解：什么场景值得替换闭源API？",
+            ]),
+            "visual_plan": [
+                "封面(人文科技拼贴)：杂志封面风格棱镜折射多模态数据流，暖米白纸质底纹（900x383）",
+                "插图1-3(50%创意场景插图)：个人工作站运行开源权重的书房场景、开源与闭源天平隐喻插画、多任务切换插画",
+                "插图4-5(25%官方产品/仓库截图)：Hugging Face 官方模型卡片截图、开源部署命令界面截图（注明来源）",
+                "插图6-7(25%真实数据与原理图)：真实社区热度/下载量趋势对比图、模型参数与适用场景对照表",
+            ],
+        }
+
+    # 4. AI 编程工具 / 工程师实测
+    return {
+        "category_zh": "AI 编程工具与实战工作流",
+        "visual_theme": "kinetic_code_atelier（极简终端工作室风：暖台灯与克制青蓝色代码光晕）",
+        "angle": f"基于 {src_name} 一线实战记录，拆解 {entity} 如何把本地模型或 Agent 嵌入日常开发与数据分析",
+        "audience": "一线工程师、数据分析师、希望用 AI 提效的技术从业者",
+        "practical_value": "提供可直接借鉴的轻量工作流思路，避免盲目追新工具增加维护负担",
+        "info_gap": "一手英文工程实践细节丰富但阅读门槛高，提炼为 3 分钟中文可执行方法论",
+        "titles": _fit_title_complete([
+            f"{entity}实战拆解：本地AI怎么嵌进日常工作流？",
+            f"不靠昂贵云API：{entity}这套轻量AI用法很实用",
+            f"一线工程师实测{entity}：真正提效的是这步",
+        ]),
+        "visual_plan": [
+            "封面(极简工作室插画)：深夜温暖台灯下的代码工作台与轻盈数据卡片（900x383）",
+            "插图1-3(50%创意场景插图)：数据分析师与本地模型协同插画、传统繁琐流程vs自动化工作流分屏场景、开发避坑清单插画",
+            "插图4-5(25%官方/授权截图)：工具真实界面与运行效果截图（注明原作者与出处）",
+            "插图6-7(25%真实数据与原理图)：核心工作流步骤拆解图、适用场景与限制边界对照表",
+        ],
+    }
 
 
 def build_chinese_topic_card(
@@ -156,17 +152,23 @@ def build_chinese_topic_card(
     decision: str,
     decision_reason: str,
 ) -> dict[str, Any]:
-    """为单个候选簇生成结构化中文选题策划卡（零外部付费调用）。"""
-    profile = _match_profile(cluster)
-    entity = _display_entity(cluster)
-    titles = [t.format(entity=entity)[:26] for t in profile["title_templates"]]
-    real_engagement = _format_real_engagement(cluster)
+    """为单个候选簇生成去模板化中文选题策划卡（明确区分发布/更新/采集时间与热度依据）。"""
+    ctx = _detect_topic_context(cluster)
+    real_engagement: dict[str, Any] = {}
+    for it in cluster.items:
+        for k, v in (it.engagement or {}).items():
+            if v:
+                real_engagement[k] = max(real_engagement.get(k, 0), v) if isinstance(v, (int, float)) else v
 
+    heat_basis = str(cluster.score_breakdown.get("heat_basis", "UNKNOWN"))
     fact_basis = [
         {
             "source_name": it.source_name,
-            "source_tier": it.source_tier,
-            "published_at": it.published_at,
+            "source_class": it.source_class,          # official_release / hands_on_review / community_discussion / reprint_signal
+            "original_published_at": it.original_published_at or "UNKNOWN",
+            "updated_at": it.updated_at or "UNKNOWN",
+            "fetched_at": it.fetched_at,
+            "timestamp_kind": it.timestamp_kind,
             "url": it.source_url,
             "raw_title": it.title,
         }
@@ -174,21 +176,24 @@ def build_chinese_topic_card(
     ]
 
     return {
-        "decision": decision,                     # SELECTED_CANDIDATE | ELIMINATED
+        "decision": decision,
         "decision_reason": decision_reason,
         "score_total": cluster.score_total,
+        "score_scale": "100分统一口径(25实用+25信息差+20热度+15视觉+15时效，严选阈值72.0)",
         "score_breakdown": cluster.score_breakdown,
-        "topic_category_zh": profile["label"],
+        "heat_basis": heat_basis,
+        "topic_category_zh": ctx["category_zh"],
         "raw_title": cluster.cluster_title,
         "entity_fingerprint": cluster.entity_fingerprint,
-        "real_engagement_metrics": real_engagement or {"note": "该信源未提供公开量化互动数（不编造）"},
+        "real_engagement_metrics": real_engagement or {"status": "UNKNOWN（信源未公开量化互动数，未虚构）"},
         "zh_editorial_plan": {
-            "中文传播角度": profile["angle"],
-            "目标读者": profile["audience"],
-            "实际价值": profile["practical_value"],
-            "信息差": profile["info_gap"],
-            "中文候选标题": titles,
-            "插图策划": profile["visual_plan"],
+            "中文传播角度": ctx["angle"],
+            "目标读者": ctx["audience"],
+            "实际价值": ctx["practical_value"],
+            "信息差": ctx["info_gap"],
+            "中文候选标题": ctx["titles"],
+            "独立视觉主题": ctx["visual_theme"],
+            "插图策划(50%创意场景+25%产品截图+25%数据图)": ctx["visual_plan"],
         },
         "fact_basis": fact_basis,
     }

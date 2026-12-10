@@ -1,4 +1,4 @@
-# 内容质量标准与科技杂志视觉规范
+# 内容质量标准与精品科技杂志视觉规范（独立视觉主题 + 50/25/25 配图比例）
 editorial:
   normal_min_chars: 500
   normal_max_chars: 800
@@ -13,13 +13,18 @@ editorial:
   max_inline_images: 9
   cover_width: 900
   cover_height: 383
-  min_topic_score: 72.0
+  min_topic_score: 72.0          # 统一 100 分口径下的严选阈值，禁止降低阈值凑数
   dedup_window_days: 30
   min_qa_score: 80.0
   max_qa_retries: 2
 
 visual_brand:
   name: "热乎的AI早茶 2.0"
+  # 严格配图结构比例：不再把所有图片做成枯燥技术信息图
+  image_mix_policy:
+    creative_scene_illustration_ratio: 0.50   # ~50% 创意插图与故事化场景图
+    official_product_screenshot_ratio: 0.25   # ~25% 真实官方产品图/授权界面截图
+    real_data_and_diagram_ratio: 0.25         # ~25% 真实数据对比图与精简原理图
   palette:
     bg_cream: "#F7F5F0"
     card_bg: "#FFFFFF"
@@ -29,8 +34,20 @@ visual_brand:
     accent_amber: "#D97706"
     accent_teal: "#0F766E"
     border_light: "#E5E2DC"
+  # 多套独立视觉主题，按每篇文章主题气质择一匹配，避免千篇一律
+  article_visual_themes:
+    editorial_warm_studio:
+      label: "暖调编辑部杂志风（适合会员权益、效率变革与消费决策）"
+      prompt_prefix: "Warm editorial magazine illustration inspired by The New Yorker and Monocle, tactile paper texture, sunlit coffee-desk and modern developer studio mood, rich terracotta, deep navy, and cream palette, expressive storytelling, zero garbled text, no watermarks."
+    industrial_hardware_photo:
+      label: "工业摄影与材质光影风（适合桌面AI硬件、芯片与本地部署）"
+      prompt_prefix: "High-craft industrial design studio photography style, brushed aluminum and matte obsidian hardware aesthetic, dramatic rim lighting on clean architectural desk, Wired magazine cover art direction, crisp depth of field, zero garbled text, no watermarks."
+    kinetic_code_atelier:
+      label: "极简终端与光影工作室风（适合AI编程工具与Agent工作流）"
+      prompt_prefix: "Contemporary editorial illustration of a calm late-night software studio, warm desk lamp glow contrasting with subtle emerald and cobalt UI light reflections, tactile mid-century modern geometric forms, zero garbled text, no watermarks."
+    botanical_prism_editorial:
+      label: "人文科技拼贴风（适合开源生态与行业格局变局）"
+      prompt_prefix: "Modernist editorial collage combining organic paper cutouts, subtle glass prism reflections, and clean architectural shadows, soft sage, ochre, and ink-blue tones, refined tech magazine aesthetic, zero garbled text, no watermarks."
   magazine_prompt_prefix: >
-    Editorial tech magazine illustration in the style of The Economist and Wired,
-    clean geometric composition, warm off-white paper background (#F7F5F0),
-    deep indigo (#2646D6) and warm amber (#D97706) accents, crisp lighting,
-    minimalist infographic aesthetic, zero garbled text, no watermarks, no realistic human faces.
+    Refined tech magazine editorial illustration, expressive composition, rich tactile lighting,
+    story-driven visual metaphor, zero garbled text, no watermarks, no realistic celebrity portraits.

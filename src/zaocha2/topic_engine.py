@@ -206,36 +206,49 @@ class TopicEngine:
         has_gh_release = any(it.engagement.get("github_release") for it in group)
 
         heat_pts = 0.0
+        heat_basis = "UNKNOWN"
         if max_hn_pts > 0:
             heat_pts = max(heat_pts, min(20.0, 9.0 + math.log10(max_hn_pts + 1) * 4.0 + math.log10(max_hn_cmts + 1) * 2.5))
+            heat_basis = f"REAL_METRIC(hn_points={max_hn_pts},hn_comments={max_hn_cmts})"
         if max_hf_trend > 0 or max_hf_likes > 0:
-            heat_pts = max(heat_pts, min(20.0, 10.0 + min(6.0, max_hf_trend / 5.0) + math.log10(max_hf_likes + 1) * 2.0))
-        if has_gh_release:
-            heat_pts = max(heat_pts, 13.5)
+            hf_pts = min(20.0, 10.0 + min(6.0, max_hf_trend / 5.0) + math.log10(max_hf_likes + 1) * 2.0)
+            if hf_pts >= heat_pts:
+                heat_pts = hf_pts
+                heat_basis = f"REAL_METRIC(hf_trending={max_hf_trend},hf_likes={max_hf_likes})"
+        if has_gh_release and heat_pts == 0.0:
+            heat_pts = 13.0
+            heat_basis = "PROXY_SIGNAL(github_official_release)"
         if heat_pts == 0.0:
             distinct_tiers = len(tiers)
             if "primary_official" in tiers and distinct_tiers >= 2:
-                heat_pts = 16.5
-            elif "primary_official" in tiers:
                 heat_pts = 15.0
+                heat_basis = "PROXY_SIGNAL(official_plus_community)"
+            elif "primary_official" in tiers:
+                heat_pts = 13.5
+                heat_basis = "PROXY_SIGNAL(official_first_party_release)"
             elif "community_real_heat" in tiers:
-                heat_pts = 14.0
+                heat_pts = 12.5
+                heat_basis = "PROXY_SIGNAL(independent_engineer_review)"
             elif "cn_signal" in tiers:
-                heat_pts = 10.0
+                heat_pts = 8.0
+                heat_basis = "PROXY_SIGNAL(cn_reprint_signal_only)"
             else:
-                heat_pts = 5.0
+                heat_pts = 4.0
+                heat_basis = "UNKNOWN(no_engagement_data)"
         score_real_heat = round(min(20.0, heat_pts), 2)
 
-        # 4. 视觉化与真实对比潜力 (15分)：除量化数字外，对比型产品/硬件/权益/架构同样具备强可视化价值
+        # 4. 视觉化与真实对比潜力 (15分)
         data_hits = len(DATA_VISUAL_PATTERN.findall(combined_text))
         visual_topic_bonus = 4.0 if any(
             k in lower_text for k in ("ultra", "coding agent", "app store", "gb10", "local", "small language", "performs comparably", "free", "免费", "对比", "评测", "1分钱")
         ) else 0.0
         score_visual = min(15.0, 5.5 + data_hits * 3.0 + visual_topic_bonus)
 
-        # 5. 时效窗口 (10分)
+        # 5. 时效窗口 (15分 -> 与前四项 25+25+20+15 严格构成统一 100 分制)
         newest_age_h = 72.0
         for it in group:
+            if not it.published_at:
+                continue
             try:
                 dt = datetime.fromisoformat(it.published_at.replace("Z", "+00:00"))
                 age_h = max(0.0, (now_utc - dt).total_seconds() / 3600.0)
@@ -243,15 +256,15 @@ class TopicEngine:
             except ValueError:
                 pass
         if newest_age_h <= 12:
-            score_recency = 10.0
+            score_recency = 15.0
         elif newest_age_h <= 24:
-            score_recency = 9.0
+            score_recency = 13.5
         elif newest_age_h <= 48:
-            score_recency = 8.0
+            score_recency = 11.5
         elif newest_age_h <= 72:
-            score_recency = 6.5
+            score_recency = 9.0
         else:
-            score_recency = 3.0
+            score_recency = 4.0
 
         # 6. 纯学术来源抑制（避免纯 arXiv 论文挤压产品与实测热点）
         academic_penalty = -18.0 if tiers == {"academic"} else 0.0
@@ -264,11 +277,21 @@ class TopicEngine:
             "info_gap_value_25": round(score_info_gap, 2),
             "real_community_heat_20": round(score_real_heat, 2),
             "visual_data_15": round(score_visual, 2),
-            "recency_10": round(score_recency, 2),
+            "recency_15": round(score_recency, 2),
             "academic_penalty": academic_penalty,
             "human_feedback_adj": feedback_adj,
+            "heat_basis": heat_basis,
         }
-        total = max(0.0, min(100.0, round(sum(breakdown.values()), 2)))
+        numeric_sum = (
+            breakdown["practical_value_25"]
+            + breakdown["info_gap_value_25"]
+            + breakdown["real_community_heat_20"]
+            + breakdown["visual_data_15"]
+            + breakdown["recency_15"]
+            + breakdown["academic_penalty"]
+            + breakdown["human_feedback_adj"]
+        )
+        total = max(0.0, min(100.0, round(numeric_sum, 2)))
         return total, breakdown
 
     def _check_30d_dedup(

@@ -200,6 +200,14 @@ def main(argv: list[str] | None = None) -> int:
 
         acad_cnt = sum(1 for it in items if it.source_tier == "academic")
         acad_ratio = round((acad_cnt / len(items) * 100.0), 2) if items else 0.0
+        res_report = collect_resource_report(config.data_dir)
+        db.update_run_stage(
+            run_id,
+            "SCORED",
+            status="COLLECT_SCORED",
+            peak_rss_mb=float(res_report["memory_peak_hwm_mb"]),
+            finished=True,
+        )
 
         report = {
             "collected_total": len(items),
@@ -208,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
             "clusters_total": len(clusters),
             "qualified_top10_count": len(top10_zh),
             "eliminated_total": len(eliminated),
-            "resources": collect_resource_report(config.data_dir),
+            "resources": res_report,
             "source_diagnostics": [d.__dict__ for d in collector.last_diagnostics],
             "top10_zh_candidates": top10_zh,
             "eliminated_summary": eliminated[:15],
