@@ -75,6 +75,17 @@ class WeChatFormatter:
             f"{html.escape(draft.opening)}</p>"
             "</section>",
         ]
+        after_opening_insert_idx = len(parts)
+
+        # 收集正文小节中超出段落数的溢出槽位，以及任何未被分配到段落的正文配图，确保不丢图且绝不两图连堆
+        referenced_slots: list[str] = []
+        for sec in draft.sections:
+            for s in sec.get("image_slot_ids", []):
+                s_clean = str(s).strip()
+                if s_clean in asset_by_slot and s_clean not in referenced_slots:
+                    referenced_slots.append(s_clean)
+        unreferenced_slots = [sid for sid in asset_by_slot if sid not in referenced_slots]
+        overflow_queue: list[str] = []
 
         for idx, sec in enumerate(draft.sections, start=1):
             heading = html.escape(str(sec.get("heading", "")).strip())
@@ -88,22 +99,39 @@ class WeChatFormatter:
                     "</section>"
                 )
             paras = [str(p).strip() for p in sec.get("paragraphs", []) if str(p).strip()]
-            slots = [str(s).strip() for s in sec.get("image_slot_ids", []) if str(s).strip()]
-            # 严格图文交替：每段文字后最多穿插 1 张图，绝不连续堆砌多张图片
+            slots = [
+                str(s).strip()
+                for s in sec.get("image_slot_ids", [])
+                if str(s).strip() in asset_by_slot
+            ]
+            # 严格图文交替：每段文字后最多穿插 1 张图，多余槽位进入 overflow_queue 由无图文本块承接
             for p_idx, p_raw in enumerate(paras):
                 parts.append(
                     f'<p style="margin:0 0 14px;font-size:15px;line-height:1.78;color:{ink};">'
                     f"{html.escape(p_raw)}</p>"
                 )
-                if p_idx < len(slots):
-                    img_html = _render_img_block(slots[p_idx])
+                chosen_slot = ""
+                if p_idx < len(slots) and slots[p_idx] not in used_slots:
+                    chosen_slot = slots[p_idx]
+                elif overflow_queue:
+                    chosen_slot = overflow_queue.pop(0)
+                elif unreferenced_slots:
+                    chosen_slot = unreferenced_slots.pop(0)
+                if chosen_slot:
+                    img_html = _render_img_block(chosen_slot)
                     if img_html:
                         parts.append(img_html)
-            # 若该节仍有剩余配图槽位且无更多段落，仅在结论前由剩余段落承接，不连续堆叠
-            if len(slots) > len(paras) and not paras:
-                img_html = _render_img_block(slots[0])
-                if img_html:
-                    parts.append(img_html)
+
+            for extra_slot in slots[len(paras):]:
+                if extra_slot not in used_slots and extra_slot not in overflow_queue:
+                    overflow_queue.append(extra_slot)
+
+        remaining_slots = [s for s in (overflow_queue + unreferenced_slots) if s not in used_slots]
+        # 优先在黄金开头卡片之后（01 小标题之前）承接 1 张溢出图，天然有文字隔开
+        if remaining_slots:
+            first_rem_html = _render_img_block(remaining_slots.pop(0))
+            if first_rem_html:
+                parts.insert(after_opening_insert_idx, first_rem_html)
 
         # 早茶结论卡片
         if draft.conclusion:
@@ -115,6 +143,12 @@ class WeChatFormatter:
                 f"{html.escape(draft.conclusion)}</p>"
                 "</section>"
             )
+
+        # 若仍有 1 张剩余图（如第7或第8张图），置于早茶结论卡片之后、信息来源之前
+        while remaining_slots:
+            rem_html = _render_img_block(remaining_slots.pop(0))
+            if rem_html:
+                parts.append(rem_html)
 
         # 信息来源与参考
         if pack.sources:

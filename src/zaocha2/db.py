@@ -313,6 +313,72 @@ class Database:
                 values,
             )
 
+    def reconcile_stale_running_runs(
+        self,
+        *,
+        active_run_id: str | None = None,
+        min_age_seconds: int = 0,
+    ) -> list[dict[str, Any]]:
+        """
+        清理异常中断遗留的 RUNNING 状态记录：
+        - 若已有真实 draft_media_id（非空且非 DRY_RUN_NO_UPLOAD），收敛为 DRAFT_READY；
+        - 否则收敛为 FAILED 并补齐 finished_at 与 error_summary。
+        """
+        now = datetime.now(timezone.utc)
+        now_iso = now.isoformat(timespec="seconds")
+        reconciled: list[dict[str, Any]] = []
+        with self.transaction() as conn:
+            rows = conn.execute(
+                "SELECT run_id, run_date, status, current_stage, draft_media_id, started_at, error_summary "
+                "FROM pipeline_runs WHERE status = 'RUNNING' ORDER BY started_at ASC"
+            ).fetchall()
+            for r in rows:
+                rid = str(r["run_id"])
+                if active_run_id and rid == active_run_id:
+                    continue
+                if min_age_seconds > 0:
+                    try:
+                        started_dt = datetime.fromisoformat(str(r["started_at"]))
+                        if started_dt.tzinfo is None:
+                            started_dt = started_dt.replace(tzinfo=timezone.utc)
+                        if (now - started_dt).total_seconds() < min_age_seconds:
+                            continue
+                    except ValueError:
+                        pass
+
+                d_mid = str(r["draft_media_id"] or "").strip()
+                if d_mid and d_mid != "DRY_RUN_NO_UPLOAD":
+                    new_status = "DRAFT_READY"
+                    err_msg = str(r["error_summary"] or "")
+                else:
+                    new_status = "FAILED"
+                    existing_err = str(r["error_summary"] or "").strip()
+                    err_msg = (
+                        existing_err
+                        if existing_err
+                        else f"历史任务在阶段 {r['current_stage']} 异常中断，状态已从 RUNNING 自动收敛为 FAILED"
+                    )
+
+                conn.execute(
+                    """
+                    UPDATE pipeline_runs
+                    SET status = ?, finished_at = COALESCE(finished_at, ?), error_summary = ?
+                    WHERE run_id = ?
+                    """,
+                    (new_status, now_iso, err_msg, rid),
+                )
+                reconciled.append(
+                    {
+                        "run_id": rid,
+                        "run_date": str(r["run_date"]),
+                        "previous_status": "RUNNING",
+                        "previous_stage": str(r["current_stage"]),
+                        "new_status": new_status,
+                        "error_summary": err_msg,
+                    }
+                )
+        return reconciled
+
     def record_api_usage(
         self,
         run_id: str,

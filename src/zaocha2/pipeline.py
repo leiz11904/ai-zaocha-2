@@ -153,6 +153,44 @@ class ProductionPipeline:
                 reason="幂等跳过：当日草稿已存在",
             )
 
+        try:
+            return self._run_inner(
+                run_id=run_id,
+                r_date=r_date,
+                offline_items=offline_items,
+                now_utc=now_utc,
+                topic_keyword=topic_keyword,
+                run_env=run_env,
+            )
+        except Exception as exc:
+            mem_err = get_memory_snapshot()
+            cur_stage = "INIT"
+            with self.db.transaction() as conn:
+                cur_row = conn.execute(
+                    "SELECT current_stage FROM pipeline_runs WHERE run_id = ?", (run_id,)
+                ).fetchone()
+                if cur_row and cur_row["current_stage"]:
+                    cur_stage = str(cur_row["current_stage"])
+            self.db.update_run_stage(
+                run_id,
+                cur_stage,
+                status="FAILED",
+                peak_rss_mb=mem_err.hwm_mb,
+                error_summary=f"{type(exc).__name__}: {str(exc)[:260]}",
+                finished=True,
+            )
+            raise
+
+    def _run_inner(
+        self,
+        *,
+        run_id: str,
+        r_date: str,
+        offline_items: list[dict[str, Any]] | None,
+        now_utc: datetime | None,
+        topic_keyword: str,
+        run_env: str,
+    ) -> PipelineOutcome:
         out_dir = self.config.data_dir / "runs" / run_id
         out_dir.mkdir(parents=True, exist_ok=True)
         is_live = offline_items is None

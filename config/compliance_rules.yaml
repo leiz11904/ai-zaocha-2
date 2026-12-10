@@ -148,6 +148,17 @@ rules:
       - "炸裂"
     action_note: "标题阶段直接淘汰；正文阶段要求改写为克制、有证据支撑的表述"
 
+  - rule_id: "CN-TITLE-002"
+    category: "misleading_free_claim"
+    severity: "REWRITE"
+    stages: ["title"]
+    description: "禁止在标题中使用低俗占便宜措辞或将付费订阅权益误导为完全免费"
+    keywords:
+      - "白嫖"
+      - "0元白拿"
+      - "一分钱不花"
+    action_note: "标题阶段要求改为免额外扣费、会员额度直连等准确且有吸引力的表达"
+
   - rule_id: "CN-FACT-001"
     category: "unverified_rumor"
     severity: "BLOCK"

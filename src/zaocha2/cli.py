@@ -134,7 +134,18 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--allow-live-upload", action="store_true", help="明确授权写入微信公众号真实草稿箱")
     p_run.add_argument("--send-notify", action="store_true", help="明确启用 OpenClaw 微信外发通知")
 
-    # 5. 成本与资源（内存+磁盘）状态查询
+    # 5. 零新增AI费用：直接复用已有成品目录修订标题、质检素材、写入公众号草稿箱、官方回读校验并通知个人微信
+    p_pub = sub.add_parser(
+        "publish-existing",
+        help="零新增AI费用复用既有成品目录上传公众号草稿箱、官方回读核验并通过 OpenClaw 通知",
+    )
+    p_pub.add_argument("--run-id", default="", help="既有成品 run_id，如 run-2026-12-10-live-prod-v3")
+    p_pub.add_argument("--run-dir", type=Path, default=None, help="既有成品目录路径，如 /var/lib/zaocha2/runs/run-2026-12-10-live-prod-v3")
+    p_pub.add_argument("--title", default="", help="可选手动覆盖标题（默认自动修订免费用/白嫖等易误解付费权益表述）")
+    p_pub.add_argument("--allow-live-upload", action="store_true", help="明确授权上传微信公众号素材与写入草稿箱")
+    p_pub.add_argument("--send-notify", action="store_true", help="明确启用 OpenClaw 个人微信完成通知")
+
+    # 6. 成本与资源（内存+磁盘）状态查询
     sub.add_parser("status", help="查看本月 API 累计费用、最近运行状态、内存峰值与磁盘剩余空间")
 
     args = parser.parse_args(argv)
@@ -167,17 +178,20 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "status":
+        reconciled = db.reconcile_stale_running_runs(min_age_seconds=300)
         month_cost = db.get_month_cost_usd()
         with db.transaction() as conn:
             rows = conn.execute(
-                "SELECT run_date, status, current_stage, total_cost_usd, peak_rss_mb, draft_media_id "
-                "FROM pipeline_runs ORDER BY started_at DESC LIMIT 5"
+                "SELECT run_id, run_date, status, current_stage, total_cost_usd, peak_rss_mb, "
+                "draft_media_id, finished_at, error_summary "
+                "FROM pipeline_runs ORDER BY started_at DESC LIMIT 10"
             ).fetchall()
         print(
             json.dumps(
                 {
                     "month_cost_usd": round(month_cost, 6),
                     "monthly_hard_limit_usd": config.models["budget"]["monthly_hard_limit_usd"],
+                    "reconciled_stale_runs": reconciled,
                     "resources": collect_resource_report(config.data_dir),
                     "human_feedback_rules": len(db.get_editorial_feedback()),
                     "recent_runs": [dict(r) for r in rows],
@@ -247,6 +261,22 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(json.dumps(outcome.__dict__, ensure_ascii=False, indent=2))
         return 0 if outcome.status in ("DRAFT_READY", "DRY_RUN_PASSED", "ABORTED_NO_TOPIC") else 1
+
+    if args.command == "publish-existing":
+        from zaocha2.publish_existing import publish_existing_run
+
+        ensure_disk_space(config.data_dir)
+        report = publish_existing_run(
+            config,
+            db,
+            run_id=args.run_id,
+            run_dir=args.run_dir,
+            title_override=args.title,
+            allow_live_upload=args.allow_live_upload,
+            send_notify=args.send_notify,
+        )
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0 if report.get("status") == "DRAFT_READY" else 1
 
     return 0
 
