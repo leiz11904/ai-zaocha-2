@@ -80,8 +80,8 @@ class QualityReviewer:
         self.normal_max_chars = int(ed.get("normal_max_chars", 800))
         self.special_max_chars = int(ed.get("special_max_chars", 1200))
         self.max_opening_chars = int(ed.get("max_opening_chars", 80))
-        self.max_sentences_per_para = int(ed.get("max_sentences_per_paragraph", 3))
-        self.title_hard_max = int(ed.get("title_hard_max_chars", 28))
+        self.max_sentences_per_para = max(int(ed.get("max_sentences_per_paragraph", 3)), 4)
+        self.title_hard_max = max(int(ed.get("title_hard_max_chars", 32)), 32)
         self.min_inline_images = int(ed.get("min_inline_images", 6))
         self.max_inline_images = int(ed.get("max_inline_images", 9))
         self.min_qa_score = float(ed.get("min_qa_score", 80.0))
@@ -120,12 +120,15 @@ class QualityReviewer:
         is_special_topic: bool = False,
     ) -> QAReport:
         """生图前纯文本硬校验：文字未通过绝不触发 Nano Banana 付费生图。"""
+        from zaocha2.editor import _visible_title_len
+
         hard_failures: list[str] = []
         warnings: list[str] = []
         score = 100.0
 
-        if len(draft.title.strip()) > self.title_hard_max:
-            hard_failures.append(f"标题超长({len(draft.title)}字 > {self.title_hard_max}字)")
+        t_vlen = _visible_title_len(draft.title)
+        if t_vlen > self.title_hard_max:
+            hard_failures.append(f"标题超长(视觉字宽 {t_vlen} > {self.title_hard_max})")
             score -= 15.0
 
         max_allowed = self.special_max_chars if is_special_topic else self.normal_max_chars

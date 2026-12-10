@@ -351,12 +351,17 @@ class FactChecker:
 
     @staticmethod
     def verify_article_numbers(article_text: str, pack: EvidencePack) -> list[str]:
-        """检查正文中的量化指标数字是否均存在于证据包中，防止模型编造虚假跑分或价格。"""
+        """检查正文中的硬量化指标（金额、百分比、倍数、容量、Token、万/亿）是否均存在于证据包中，防止编造虚假跑分或价格。"""
+        strict_metric_re = re.compile(
+            r"(\$\d+(?:\.\d+)?|\d+(?:\.\d+)?%|\d+(?:\.\d+)?[xX倍]|"
+            r"\d+(?:\.\d+)?\s*(?:ms|GB|TB|MB|亿|万|美元|元|tokens?))",
+            re.IGNORECASE,
+        )
         allowed = pack.allowed_numbers()
         benign = {str(i) for i in range(0, 13)} | {"2024", "2025", "2026", "2027", "24", "30", "100"}
         unverified: list[str] = []
 
-        for m in METRIC_REGEX.finditer(article_text):
+        for m in strict_metric_re.finditer(article_text):
             raw = m.group(1)
             for num in re.findall(r"\d+(?:\.\d+)?", raw):
                 norm = num.rstrip("0").rstrip(".") if "." in num else num

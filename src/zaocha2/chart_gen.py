@@ -70,7 +70,16 @@ class ChartGenerator:
         for idx, spec in enumerate(chart_specs):
             slot_id = str(spec.get("slot_id") or f"chart_{idx + 1}")
             labels = [str(x) for x in spec.get("labels", [])]
-            values = [float(v) for v in spec.get("values", [])]
+            raw_vals = spec.get("values", [])
+            values: list[float] = []
+            for rv in raw_vals:
+                if isinstance(rv, (int, float)):
+                    values.append(float(rv))
+                else:
+                    import re as _re
+                    m_num = _re.search(r"-?\d+(?:\.\d+)?", str(rv))
+                    if m_num:
+                        values.append(float(m_num.group(0)))
             if not labels or len(labels) != len(values):
                 continue
 
