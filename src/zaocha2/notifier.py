@@ -87,11 +87,16 @@ class OpenClawNotifier:
             logger.info("[DRY-RUN] OpenClaw 微信通知已生成（%d字），未外发", len(text))
             return NotifyResult(sent=False, channel="dry_run", message=text, detail="dry_run enabled")
 
-        # 1. 优先复用宿主机 OpenClaw CLI
+        # 1. 优先复用宿主机 OpenClaw 2026.12+ 官方 CLI (--target / --channel / --account)
         openclaw_bin = shutil.which("openclaw")
         target = self.config.secrets.openclaw_target
         if openclaw_bin and target:
-            cmd = [openclaw_bin, "message", "send", "--channel", "wechat", "--to", target, "--message", text]
+            cmd = [openclaw_bin, "message", "send"]
+            if self.config.secrets.openclaw_channel:
+                cmd.extend(["--channel", self.config.secrets.openclaw_channel])
+            if self.config.secrets.openclaw_account:
+                cmd.extend(["--account", self.config.secrets.openclaw_account])
+            cmd.extend(["--target", target, "--message", text])
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=25, check=False)
             if proc.returncode == 0:
                 return NotifyResult(sent=True, channel="openclaw_cli", message=text, detail=proc.stdout.strip())

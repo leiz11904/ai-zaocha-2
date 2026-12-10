@@ -84,6 +84,8 @@ class SecretsConfig:
     gemini_api_key: str = ""
     wechat_appid: str = ""
     wechat_appsecret: str = ""
+    openclaw_channel: str = ""
+    openclaw_account: str = ""
     openclaw_target: str = ""
     openclaw_webhook_url: str = ""
     openclaw_webhook_token: str = ""
@@ -94,6 +96,8 @@ class SecretsConfig:
             gemini_api_key=os.environ.get("GEMINI_API_KEY", "").strip(),
             wechat_appid=os.environ.get("WECHAT_APPID", "").strip(),
             wechat_appsecret=os.environ.get("WECHAT_APPSECRET", "").strip(),
+            openclaw_channel=os.environ.get("OPENCLAW_CHANNEL", "").strip(),
+            openclaw_account=os.environ.get("OPENCLAW_ACCOUNT", "").strip(),
             openclaw_target=os.environ.get("OPENCLAW_WECHAT_TARGET", "").strip(),
             openclaw_webhook_url=os.environ.get("OPENCLAW_WEBHOOK_URL", "").strip(),
             openclaw_webhook_token=os.environ.get("OPENCLAW_WEBHOOK_TOKEN", "").strip(),
