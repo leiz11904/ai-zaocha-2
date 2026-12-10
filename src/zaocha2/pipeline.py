@@ -308,8 +308,13 @@ class ProductionPipeline:
                 notification_text=msg, reason=reason,
             )
 
-        # 保存自包含高清手机端预览 HTML + 完整交付报告包（9项交付物）
+        # 保存自包含高清手机端预览 HTML + 高清手机端长截图 PNG + 完整多页 PDF + 9项交付报告包
+        import resource
+        from zaocha2.disk_guard import collect_resource_report
+
         html_path = out_dir / "mobile_preview_standalone.html"
+        long_png_path = out_dir / "mobile_preview_long.png"
+        pdf_path = out_dir / "mobile_preview.pdf"
         html_path.write_text(
             self.formatter.render_standalone_mobile_html(
                 draft, all_assets, pack,
@@ -317,7 +322,16 @@ class ProductionPipeline:
             ),
             encoding="utf-8",
         )
+        self.formatter.render_mobile_long_image_and_pdf(
+            draft, all_assets, pack, png_path=long_png_path, pdf_path=pdf_path
+        )
         (out_dir / "article.md").write_text(f"# {draft.title}\n\n{draft.body_markdown}\n", encoding="utf-8")
+
+        mem = release_memory()
+        ru = resource.getrusage(resource.RUSAGE_SELF)
+        res_stats = collect_resource_report(self.config.data_dir)
+        res_stats["cpu_user_sec"] = round(ru.ru_utime, 3)
+        res_stats["cpu_sys_sec"] = round(ru.ru_stime, 3)
 
         with self.db.transaction() as conn:
             api_rows = [
@@ -337,20 +351,25 @@ class ProductionPipeline:
                 {"title": c.title, "style": c.style, "score": c.score, "passed": c.passed_compliance, "reject_reason": c.reject_reason}
                 for c in brief.all_candidates
             ],
+            "visual_theme": brief.metadata.get("visual_theme", ""),
             "format_compliance_score": qa_report.format_compliance_score,
             "editorial_quality_review": qa_report.editorial_quality_review,
             "qa_metrics": qa_report.metrics,
             "qa_warnings": qa_report.warnings,
             "fact_check_sources": pack.sources,
-            "fact_check_claims_count": len(pack.verified_claims),
+            "fact_check_verbatim_claims": pack.verified_claims,
             "assets": [
                 {"slot_id": a.slot_id, "role": a.asset_role, "path": a.local_path, "source_type": a.source_type, "model_or_source": a.model_or_source, "caption": a.caption, "gb45438_hash": a.implicit_meta_hash}
                 for a in all_assets
             ],
+            "api_calls_count": len(api_rows),
             "api_calls": api_rows,
             "total_cost_usd": round(self.db.get_run_cost_usd(run_id), 6),
+            "system_resources": res_stats,
             "peak_rss_mb": mem.hwm_mb,
             "standalone_mobile_html": str(html_path),
+            "mobile_long_screenshot_png": str(long_png_path),
+            "mobile_preview_pdf": str(pdf_path),
         }
         (out_dir / "delivery_report.json").write_text(
             json.dumps(delivery_report, ensure_ascii=False, indent=2), encoding="utf-8"

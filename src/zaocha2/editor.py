@@ -150,18 +150,22 @@ class ChiefEditor:
         is_special = cluster.score_total >= self.special_min_score and len(pack.verified_metrics) >= 4
         max_chars = self.special_max_chars if is_special else self.normal_max_chars
 
+        themes_cfg = self.config.editorial_style.get("visual_brand", {}).get("article_visual_themes", {})
+        theme_keys = ", ".join(themes_cfg.keys()) or "editorial_warm_studio"
+
         prompt = (
             "你是《热乎的AI早茶 2.0》爆款主编，请基于以下经过核查的官方一手证据包输出 JSON 策划方案。\n"
             "【核心传播与风格要求】：\n"
             "1. 一次性生成 10 个中文候选标题（覆盖反常识洞察、利益效率直击、数据对比、场景痛点、行业变局 5 类风格）：\n"
-            "   - 必须具备反差感、信息差与明确读者利益，严禁晦涩术语堆砌（不要写成像产品说明书或更新日志）。\n"
-            "   - 每条标题语义完整、<=26 字，严禁标题党与极限词。\n"
-            "2. 开头钩子 <=80 字，说人话、直接抛反差或读者痛点，禁止背景铺垫。\n"
-            "3. 规划 3~4 个短而有力的小标题（每条 <=14 字），正文总共分配 6~8 张插图槽位，严格采用“图文交替”节奏（每小节内穿插 1~2 张图，绝不连续堆砌多张图）。\n"
-            "4. 视觉策略（像精品科技杂志，不像技术测试报告）：\n"
-            "   - 封面 1 张（role='cover'）+ 5~7 张正文创意场景插图（role='inline_ai'），每篇使用独立统一的杂志插画风格。\n"
-            "   - 严禁让图像模型伪造软件 UI 界面或文字密集的截图！\n"
-            "   - 仅当证据包中存在真实、可横向对比的量化数字时才输出 1~2 个 chart_specs；若无真实对比数字，chart_specs 必须为空数组 []，严禁编造数据图！\n"
+            "   - 必须具备反差感、信息差与明确读者利益，口语化、有钩子，严禁晦涩术语堆砌（绝不写成产品说明书或更新日志）。\n"
+            "   - 每条标题语义完整、16~25 字（硬上限 <=26 字），严禁标题党与极限词。\n"
+            "2. 开头钩子 <=75 字，说人话、直接抛反差或读者切身利益，禁止背景铺垫。\n"
+            "3. 规划 3~4 个短而有力的小标题（每条 <=12 字），共对应 6~8 个自然段，采用“一段文字配一张相关插图”的图文交替节奏。\n"
+            "4. 精品科技杂志视觉策略：\n"
+            f"   - 从 [{theme_keys}] 中选定 1 个最契合本文气质的独立视觉主题填写入 visual_theme。\n"
+            "   - visual_prompts 数组必须包含：1 张封面图（slot_id='cover', role='cover'）+ 6 张与各段落内容紧密呼应的正文创意场景/隐喻插图（slot_id='img_1'..'img_6', role='inline_ai'）。\n"
+            "   - prompt_en 必须是富有故事感、光影与材质细节的英文科技杂志插画描述，**严禁伪造软件 UI 界面截图，严禁要求在画面内渲染长串文字**！\n"
+            "   - chart_specs：仅当证据包中存在真实可横向对比的量化数字（如不同订阅档位月度赠金金额对比）时，输出 1 个 chart_specs（slot_id='chart_1'）；若无真实对比数字，chart_specs 必须为空数组 []，严禁编造数据！\n"
             "5. 输出 JSON 字段：candidate_titles([{title, style}]), angle, visual_theme, opening_hook, "
             "sections([{heading, key_point, image_slot_id}]), takeaway, "
             "chart_specs([{slot_id, chart_type, title, subtitle, labels, values, unit, source_name, source_date}]), "
@@ -181,6 +185,62 @@ class ChiefEditor:
             run_id, data.get("candidate_titles", [])
         )
 
+        # 归一化视觉主题与封面/正文配图数量，确保符合 1 封面 + 6~9 正文图硬标准
+        chosen_theme_key = str(data.get("visual_theme", "editorial_warm_studio")).strip()
+        theme_prefix = str(
+            themes_cfg.get(chosen_theme_key, {}).get("prompt_prefix", "")
+        ).strip()
+        raw_vps = list(data.get("visual_prompts", []))
+        raw_charts = [
+            c for c in list(data.get("chart_specs", []))
+            if isinstance(c, dict) and c.get("labels") and c.get("values") and len(c["labels"]) == len(c["values"])
+        ][:2]
+
+        covers = [vp for vp in raw_vps if str(vp.get("role", "")) == "cover"]
+        inlines = [vp for vp in raw_vps if str(vp.get("role", "")) != "cover"]
+        if not covers and inlines:
+            first = dict(inlines.pop(0))
+            first["role"] = "cover"
+            first["slot_id"] = "cover"
+            covers = [first]
+        elif not covers:
+            covers = [{
+                "slot_id": "cover",
+                "role": "cover",
+                "caption": f"封面：{selected}",
+                "prompt_en": f"Editorial magazine cover metaphor for {pack.topic_title}, warm studio lighting, tactile paper and prism accents",
+            }]
+        cover_item = dict(covers[0])
+        cover_item["role"] = "cover"
+        cover_item["slot_id"] = "cover"
+
+        # 控制 inline_ai + charts 总数严格落在 [6, 8]
+        min_ai_needed = max(0, 6 - len(raw_charts))
+        max_ai_allowed = max(1, 8 - len(raw_charts))
+        inlines = inlines[:max_ai_allowed]
+        while len(inlines) < min_ai_needed:
+            idx_fill = len(inlines) + 1
+            inlines.append({
+                "slot_id": f"img_extra_{idx_fill}",
+                "role": "inline_ai",
+                "caption": "AI生成示意：开发者工作流与工具协同场景",
+                "prompt_en": f"Editorial magazine scene illustration #{idx_fill} depicting modern developer workflow for {pack.topic_title}, warm studio light, zero text",
+            })
+
+        normalized_vps: list[dict[str, str]] = []
+        for idx_v, vp in enumerate([cover_item] + inlines):
+            role = "cover" if idx_v == 0 else "inline_ai"
+            sid = "cover" if idx_v == 0 else str(vp.get("slot_id") or f"img_{idx_v}")
+            p_en = str(vp.get("prompt_en") or vp.get("prompt") or "").strip()
+            if theme_prefix and theme_prefix[:24].lower() not in p_en.lower():
+                p_en = f"{theme_prefix} Scene: {p_en}"
+            normalized_vps.append({
+                "slot_id": sid,
+                "role": role,
+                "caption": str(vp.get("caption") or "AI生成概念插图").strip(),
+                "prompt_en": p_en,
+            })
+
         return EditorialBrief(
             selected_title=selected,
             backup_titles=backups,
@@ -189,9 +249,10 @@ class ChiefEditor:
             opening_hook=str(data.get("opening_hook", "")),
             sections=list(data.get("sections", [])),
             takeaway=str(data.get("takeaway", "")),
-            chart_specs=list(data.get("chart_specs", [])),
-            visual_prompts=list(data.get("visual_prompts", [])),
+            chart_specs=raw_charts,
+            visual_prompts=normalized_vps,
             is_special_topic=is_special,
             target_min_chars=self.normal_min_chars,
             target_max_chars=max_chars,
+            metadata={"visual_theme": chosen_theme_key},
         )

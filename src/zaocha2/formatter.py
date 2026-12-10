@@ -183,3 +183,213 @@ class WeChatFormatter:
             f"<p style='margin:0 0 16px;font-size:12px;color:#5B6472;'>{html.escape(meta_line)}</p>"
             f"{body_html}</div></div></body></html>"
         )
+
+    def render_mobile_long_image_and_pdf(
+        self,
+        draft: ArticleDraft,
+        assets: list[VisualAsset],
+        pack: EvidencePack,
+        *,
+        png_path: Any,
+        pdf_path: Any,
+    ) -> None:
+        """零常驻浏览器、纯 Pillow 原生渲染 2x 高清手机端长截图 PNG 与完整多页 PDF 预览。"""
+        from pathlib import Path
+        from PIL import Image, ImageDraw, ImageFont
+
+        font_candidates = [
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ]
+        bold_candidates = [
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+            "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
+        ] + font_candidates
+
+        def _font(cands: list[str], size: int) -> Any:
+            for fp in cands:
+                if Path(fp).exists():
+                    try:
+                        return ImageFont.truetype(fp, size=size)
+                    except OSError:
+                        continue
+            return ImageFont.load_default()
+
+        f_title = _font(bold_candidates, 40)
+        f_h2 = _font(bold_candidates, 33)
+        f_body = _font(font_candidates, 28)
+        f_small = _font(font_candidates, 22)
+        f_badge = _font(bold_candidates, 22)
+
+        canvas_w = 860
+        card_x = 30
+        card_w = 800
+        pad_x = 40
+        content_w = card_w - pad_x * 2
+
+        dummy = Image.new("RGB", (64, 64), "#FFFFFF")
+        ddraw = ImageDraw.Draw(dummy)
+
+        def _wrap(text: str, font: Any, max_w: int) -> list[str]:
+            lines: list[str] = []
+            for raw_line in text.splitlines():
+                cur = ""
+                for ch in raw_line:
+                    trial = cur + ch
+                    if ddraw.textlength(trial, font=font) <= max_w:
+                        cur = trial
+                    else:
+                        if cur:
+                            lines.append(cur)
+                        cur = ch
+                if cur:
+                    lines.append(cur)
+            return lines or [""]
+
+        # 先构建绘制指令流计算精确总高度
+        ops: list[tuple[str, Any]] = []
+        y = 30
+
+        cover_asset = next((a for a in assets if a.asset_role == "cover"), None)
+        if cover_asset and Path(cover_asset.local_path).exists():
+            with Image.open(cover_asset.local_path) as cim:
+                ch = int(card_w * (cim.height / max(cim.width, 1)))
+            ops.append(("cover", (cover_asset.local_path, y, ch)))
+            y += ch + 32
+        else:
+            y += 28
+
+        for tl in _wrap(draft.title, f_title, content_w):
+            ops.append(("text", (card_x + pad_x, y, tl, f_title, "#1F242B")))
+            y += 54
+        y += 8
+        ops.append(("text", (card_x + pad_x, y, f"热乎的AI早茶 · 正文 {draft.char_count} 字", f_small, "#5B6472")))
+        y += 46
+
+        # 黄金开头卡片
+        open_lines = _wrap(draft.opening, f_body, content_w - 36)
+        box_h = 44 + len(open_lines) * 44 + 24
+        ops.append(("box", (card_x + pad_x, y, content_w, box_h, "#F7F5F0", "#2646D6")))
+        ops.append(("text", (card_x + pad_x + 22, y + 14, "热乎的AI早茶 · 每日一题", f_badge, "#2646D6")))
+        oy = y + 48
+        for ol in open_lines:
+            ops.append(("text", (card_x + pad_x + 22, oy, ol, f_body, "#1F242B")))
+            oy += 44
+        y += box_h + 28
+
+        asset_by_slot = {a.slot_id: a for a in assets if a.asset_role != "cover"}
+
+        def _schedule_inline_img(slot_id: str) -> None:
+            nonlocal y
+            ast = asset_by_slot.get(slot_id)
+            if not ast or not Path(ast.local_path).exists():
+                return
+            with Image.open(ast.local_path) as iim:
+                ih = int(content_w * (iim.height / max(iim.width, 1)))
+            ops.append(("inline_img", (ast.local_path, card_x + pad_x, y, content_w, ih)))
+            y += ih + 10
+            for cl in _wrap(ast.caption, f_small, content_w):
+                ops.append(("text", (card_x + pad_x, y, cl, f_small, "#5B6472")))
+                y += 32
+            y += 22
+
+        for idx, sec in enumerate(draft.sections, start=1):
+            heading = str(sec.get("heading", "")).strip()
+            if heading:
+                y += 12
+                ops.append(("heading", (card_x + pad_x, y, f"0{idx}  {heading}")))
+                y += 54
+            paras = [str(p).strip() for p in sec.get("paragraphs", []) if str(p).strip()]
+            slots = [str(s).strip() for s in sec.get("image_slot_ids", []) if str(s).strip()]
+            for p_i, p_txt in enumerate(paras):
+                for pl in _wrap(p_txt, f_body, content_w):
+                    ops.append(("text", (card_x + pad_x, y, pl, f_body, "#1F242B")))
+                    y += 46
+                y += 16
+                if p_i < len(slots):
+                    _schedule_inline_img(slots[p_i])
+            if len(slots) > len(paras) and not paras:
+                _schedule_inline_img(slots[0])
+
+        if draft.conclusion:
+            y += 10
+            conc_lines = _wrap(draft.conclusion, f_body, content_w - 36)
+            c_h = 52 + len(conc_lines) * 44 + 22
+            ops.append(("box", (card_x + pad_x, y, content_w, c_h, "#F7F5F0", "#D97706")))
+            ops.append(("text", (card_x + pad_x + 20, y + 16, "早茶结论", f_badge, "#D97706")))
+            cy = y + 52
+            for cl in conc_lines:
+                ops.append(("text", (card_x + pad_x + 20, cy, cl, f_body, "#1F242B")))
+                cy += 44
+            y += c_h + 26
+
+        if pack.sources:
+            ops.append(("text", (card_x + pad_x, y, "信息来源与核查参考", f_badge, "#5B6472")))
+            y += 36
+            for s in pack.sources[:5]:
+                s_txt = f"· {s['source_name']} ({s['published_at'][:10]}) {s['source_url']}"
+                for sl in _wrap(s_txt, f_small, content_w):
+                    ops.append(("text", (card_x + pad_x, y, sl, f_small, "#5B6472")))
+                    y += 30
+                y += 6
+
+        y += 14
+        for nl in _wrap(self.ai_notice, f_small, content_w):
+            ops.append(("text", (card_x + pad_x, y, nl, f_small, "#5B6472")))
+            y += 30
+        total_h = y + 50
+        dummy.close()
+
+        canvas = Image.new("RGB", (canvas_w, total_h), "#ECEAE4")
+        draw = ImageDraw.Draw(canvas)
+        draw.rounded_rectangle([card_x, 30, card_x + card_w, total_h - 30], radius=24, fill="#FFFFFF")
+
+        for kind, payload in ops:
+            if kind == "cover":
+                p_str, py, ch = payload
+                with Image.open(p_str) as im:
+                    resized = im.convert("RGB").resize((card_w, ch), Image.Resampling.LANCZOS)
+                canvas.paste(resized, (card_x, py))
+                resized.close()
+            elif kind == "inline_img":
+                p_str, px, py, iw, ih = payload
+                with Image.open(p_str) as im:
+                    resized = im.convert("RGB").resize((iw, ih), Image.Resampling.LANCZOS)
+                canvas.paste(resized, (px, py))
+                resized.close()
+            elif kind == "box":
+                bx, by, bw, bh, bg_col, bar_col = payload
+                draw.rounded_rectangle([bx, by, bx + bw, by + bh], radius=10, fill=bg_col)
+                draw.rectangle([bx, by, bx + 8, by + bh], fill=bar_col)
+            elif kind == "heading":
+                hx, hy, htxt = payload
+                draw.text((hx, hy), htxt, font=f_h2, fill="#2646D6")
+            elif kind == "text":
+                tx, ty, txt, fnt, col = payload
+                draw.text((tx, ty), txt, font=fnt, fill=col)
+
+        png_out = Path(png_path)
+        pdf_out = Path(pdf_path)
+        png_out.parent.mkdir(parents=True, exist_ok=True)
+        canvas.save(png_out, format="PNG", optimize=True)
+
+        # 切片生成多页高清 PDF，方便直接审阅打印
+        page_h = 1800
+        pages: list[Image.Image] = []
+        for top in range(0, total_h, page_h):
+            bottom = min(top + page_h, total_h)
+            crop = canvas.crop((0, top, canvas_w, bottom))
+            if crop.height < page_h and top > 0:
+                padded = Image.new("RGB", (canvas_w, page_h), "#ECEAE4")
+                padded.paste(crop, (0, 0))
+                crop.close()
+                pages.append(padded)
+            else:
+                pages.append(crop)
+        if pages:
+            pages[0].save(pdf_out, "PDF", resolution=144.0, save_all=True, append_images=pages[1:])
+            for pg in pages:
+                pg.close()
+        canvas.close()
