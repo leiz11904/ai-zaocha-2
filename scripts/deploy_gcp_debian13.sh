@@ -25,8 +25,9 @@ sudo apt-get install -y -qq python3-venv python3-pip fonts-noto-cjk
 
 echo "=== [3/5] 初始化目录权限 ==="
 sudo mkdir -p "${APP_DIR}" "${DATA_DIR}" "${ETC_DIR}"
-sudo chown -R "$(id -u):$(id -g)" "${APP_DIR}" "${DATA_DIR}"
-sudo chmod 750 "${DATA_DIR}" "${ETC_DIR}"
+sudo chown -R "$(id -u):$(id -g)" "${APP_DIR}" "${DATA_DIR}" "${ETC_DIR}"
+chmod 750 "${DATA_DIR}"
+chmod 700 "${ETC_DIR}"
 
 echo "=== [4/5] 创建隔离虚拟环境并安装 zaocha2 ==="
 python3 -m venv "${APP_DIR}/.venv"
