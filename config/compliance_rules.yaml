@@ -1,0 +1,141 @@
+# 热乎的AI早茶 2.0 — 独立国内合规规则库
+# 依据：《互联网新闻信息服务管理规定》《互联网用户公众账号信息服务管理规定》
+#       《生成式人工智能服务管理暂行办法》《人工智能生成合成内容标识办法》(GB 45438-2025)
+#       《中华人民共和国广告法》及微信公众平台运营规范
+version: "2026.12.v1"
+updated_at: "2026-12-10"
+
+rules:
+  - rule_id: "CN-NEWS-001"
+    category: "public_affairs_news"
+    severity: "BLOCK"
+    stages: ["topic", "draft", "final"]
+    description: "规避无互联网新闻信息服务许可的时政、外交、军事、制裁及公共事务报道与评论"
+    keywords:
+      - "出口管制"
+      - "实体清单"
+      - "贸易制裁"
+      - "关税反制"
+      - "国防部"
+      - "军用AI"
+      - "军事打击"
+      - "武器化"
+      - "监管约谈"
+      - "反垄断调查"
+      - "国家安全审查"
+      - "外交施压"
+      - "选举干预"
+      - "政治游说"
+      - "政府禁令"
+      - "地缘政治"
+      - "sanctions"
+      - "export controls"
+      - "entity list"
+      - "pentagon"
+      - "military ai"
+      - "antitrust lawsuit"
+      - "congressional hearing"
+      - "white house executive order"
+      - "national security review"
+    action_note: "直接淘汰该候选选题，顺延至下一个合规的纯技术/产品/开源/效率类AI热点"
+
+  - rule_id: "CN-LAW-001"
+    category: "illegal_content"
+    severity: "BLOCK"
+    stages: ["topic", "draft", "final"]
+    description: "禁止违法违规、越狱破解、灰产、翻墙教程、色情暴恐及隐私侵权内容"
+    keywords:
+      - "越狱教程"
+      - "绕过安全限制"
+      - "一键脱衣"
+      - "AI换脸诈骗"
+      - "科学上网教程"
+      - "机场推荐"
+      - "黑产"
+      - "灰产变现"
+      - "破解会员"
+      - "盗版账号"
+      - "jailbreak prompt"
+      - "deepnude"
+      - "bypass safety filter"
+    action_note: "硬拦截并写入合规审计日志"
+
+  - rule_id: "CN-FIN-001"
+    category: "financial_advice"
+    severity: "BLOCK"
+    stages: ["topic", "draft", "final"]
+    description: "禁止个股荐股、内幕消息、虚拟货币炒作及虚假收益承诺"
+    keywords:
+      - "必涨概念股"
+      - "龙头股名单"
+      - "明天涨停"
+      - "内幕消息"
+      - "币圈暴富"
+      - "发币"
+      - "月入十万"
+      - "躺赚"
+      - "稳赚不赔"
+      - "暴富密码"
+    action_note: "硬拦截，禁止金融投机导向"
+
+  - rule_id: "CN-TITLE-001"
+    category: "clickbait_and_exaggeration"
+    severity: "REWRITE"
+    stages: ["title", "draft", "final"]
+    description: "禁止标题党、情绪恐吓及广告法违禁极限词"
+    keywords:
+      - "震惊"
+      - "刚刚突发"
+      - "全网沸腾"
+      - "彻底凉了"
+      - "彻底终结"
+      - "史诗级核爆"
+      - "再不用就淘汰"
+      - "100%替代"
+      - "全球第一"
+      - "宇宙最强"
+      - "唯一选择"
+      - "吊打一切"
+      - "血洗"
+      - "炸裂"
+    action_note: "标题阶段直接淘汰；正文阶段要求改写为克制、有证据支撑的表述"
+
+  - rule_id: "CN-FACT-001"
+    category: "unverified_rumor"
+    severity: "BLOCK"
+    stages: ["topic", "draft"]
+    description: "禁止基于未经证实的小道消息、匿名传闻编写事实性报道"
+    keywords:
+      - "据内部人士透露"
+      - "网传某大厂"
+      - "小道消息称"
+      - "不具名知情人士"
+      - "unconfirmed rumor"
+      - "anonymous leak"
+    action_note: "缺少一手官方信源支撑时禁止成稿"
+
+  - rule_id: "CN-COPY-001"
+    category: "copyright_and_portrait"
+    severity: "BLOCK"
+    stages: ["draft", "visual", "final"]
+    description: "禁止侵权洗稿及未经授权的真人高管/明星AI拟真肖像生成"
+    keywords:
+      - "全文转载"
+      - "photorealistic portrait of"
+      - "deepfake"
+    action_note: "所有配图须为杂志插画/概念信息图/真实数据图，避免真人拟真肖像侵权"
+
+ai_labeling:
+  standard: "GB 45438-2025"
+  require_implicit_metadata: true
+  require_explicit_image_badge: true
+  explicit_badge_text: "AI生成示意"
+  chart_footer_template: "数据来源：{source}（{date}）| 热乎的AI早茶制图"
+  article_footer_notice: "本文由「热乎的AI早茶」基于公开官方资料整理并辅以 AI 工具协同创作与配图，核心数据均已核对原始来源，仅供参考。"
+  publish_reminder_checklist:
+    - "人工通读标题与正文，确认无事实偏差与敏感表述"
+    - "手机预览确认所有配图及真实数据图清晰无乱码"
+    - "【必做】在微信公众平台发布页手动开启「AI生成内容声明」"
+    - "【红线】确认未勾选「原创声明」，再由运营者手动发布"
+  forbid_auto_publish: true
+  forbid_original_claim: true

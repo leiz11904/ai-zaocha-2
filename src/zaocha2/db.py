@@ -1,0 +1,402 @@
+"""SQLite 3 (WAL 模式) 持久化、幂等状态机与 30 天去重存储。"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+STAGES = [
+    "INIT",
+    "COLLECTED",
+    "SCORED",
+    "COMPLIANCE_OK",
+    "FACT_CHECKED",
+    "PLANNED",
+    "DRAFTED",
+    "VISUALS_READY",
+    "FORMATTED",
+    "QA_PASSED",
+    "UPLOADED",
+    "NOTIFIED",
+]
+
+SCHEMA_SQL = """
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+PRAGMA synchronous = NORMAL;
+
+CREATE TABLE IF NOT EXISTS pipeline_runs (
+    run_id TEXT PRIMARY KEY,
+    run_date TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL DEFAULT 'RUNNING',
+    current_stage TEXT NOT NULL DEFAULT 'INIT',
+    selected_topic_id INTEGER,
+    draft_media_id TEXT,
+    total_cost_usd REAL NOT NULL DEFAULT 0.0,
+    peak_rss_mb REAL NOT NULL DEFAULT 0.0,
+    checkpoint_json TEXT NOT NULL DEFAULT '{}',
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    error_summary TEXT
+);
+
+CREATE TABLE IF NOT EXISTS raw_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    source_name TEXT NOT NULL,
+    source_tier TEXT NOT NULL,
+    source_url TEXT NOT NULL,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    published_at TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    license_note TEXT NOT NULL DEFAULT '',
+    UNIQUE(run_id, source_url),
+    FOREIGN KEY(run_id) REFERENCES pipeline_runs(run_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS topic_clusters (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    cluster_title TEXT NOT NULL,
+    entity_fingerprint TEXT NOT NULL,
+    score_total REAL NOT NULL,
+    score_breakdown_json TEXT NOT NULL,
+    compliance_status TEXT NOT NULL DEFAULT 'PENDING',
+    dedup_status TEXT NOT NULL DEFAULT 'PENDING',
+    dedup_reason TEXT NOT NULL DEFAULT '',
+    item_ids_json TEXT NOT NULL DEFAULT '[]',
+    FOREIGN KEY(run_id) REFERENCES pipeline_runs(run_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS published_topics (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    topic_hash TEXT NOT NULL UNIQUE,
+    entity_fingerprint TEXT NOT NULL,
+    title TEXT NOT NULL,
+    key_facts_json TEXT NOT NULL DEFAULT '[]',
+    draft_media_id TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_published_topics_created ON published_topics(created_at);
+
+CREATE TABLE IF NOT EXISTS evidence_packs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    topic_id INTEGER NOT NULL,
+    sources_json TEXT NOT NULL,
+    verified_claims_json TEXT NOT NULL,
+    verified_metrics_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(run_id) REFERENCES pipeline_runs(run_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS articles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    attempt_no INTEGER NOT NULL DEFAULT 1,
+    candidate_titles_json TEXT NOT NULL,
+    selected_title TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    body_markdown TEXT NOT NULL,
+    body_html TEXT NOT NULL DEFAULT '',
+    char_count INTEGER NOT NULL DEFAULT 0,
+    qa_score REAL NOT NULL DEFAULT 0.0,
+    qa_report_json TEXT NOT NULL DEFAULT '{}',
+    compliance_report_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(run_id) REFERENCES pipeline_runs(run_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS media_assets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    article_id INTEGER,
+    asset_role TEXT NOT NULL,
+    local_path TEXT NOT NULL,
+    source_type TEXT NOT NULL,
+    model_or_source TEXT NOT NULL,
+    prompt_or_spec TEXT NOT NULL DEFAULT '',
+    ai_labeled INTEGER NOT NULL DEFAULT 0,
+    implicit_meta_hash TEXT NOT NULL DEFAULT '',
+    wechat_url TEXT NOT NULL DEFAULT '',
+    wechat_media_id TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(run_id) REFERENCES pipeline_runs(run_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS api_usage_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    image_count INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0.0,
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'OK',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_api_usage_created ON api_usage_log(created_at);
+
+CREATE TABLE IF NOT EXISTS compliance_audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    rule_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    matched_snippet TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS wechat_analytics (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    draft_media_id TEXT NOT NULL,
+    stat_date TEXT NOT NULL,
+    title TEXT NOT NULL,
+    topic_category TEXT NOT NULL DEFAULT '',
+    title_style TEXT NOT NULL DEFAULT '',
+    char_count INTEGER NOT NULL DEFAULT 0,
+    read_count INTEGER NOT NULL DEFAULT 0,
+    share_count INTEGER NOT NULL DEFAULT 0,
+    like_count INTEGER NOT NULL DEFAULT 0,
+    wow_count INTEGER NOT NULL DEFAULT 0,
+    completion_rate REAL NOT NULL DEFAULT 0.0,
+    new_followers INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    UNIQUE(draft_media_id, stat_date)
+);
+"""
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class Database:
+    """轻量 SQLite 数据库管理器，无常驻服务，支持 WAL、幂等和断点恢复。"""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=15.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON;")
+        return conn
+
+    def _init_schema(self) -> None:
+        with self._connect() as conn:
+            conn.executescript(SCHEMA_SQL)
+        try:
+            os.chmod(self.db_path, 0o600)
+        except OSError:
+            pass
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        conn = self._connect()
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def get_or_create_run(self, run_date: str) -> dict[str, Any]:
+        """按北京日期幂等获取或创建运行记录，支撑断点恢复。"""
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM pipeline_runs WHERE run_date = ?", (run_date,)
+            ).fetchone()
+            if row:
+                return dict(row)
+            run_id = f"run-{run_date}"
+            conn.execute(
+                """
+                INSERT INTO pipeline_runs (run_id, run_date, status, current_stage, started_at)
+                VALUES (?, ?, 'RUNNING', 'INIT', ?)
+                """,
+                (run_id, run_date, utc_now_iso()),
+            )
+            created = conn.execute(
+                "SELECT * FROM pipeline_runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
+            return dict(created)
+
+    def update_run_stage(
+        self,
+        run_id: str,
+        stage: str,
+        *,
+        status: str | None = None,
+        selected_topic_id: int | None = None,
+        draft_media_id: str | None = None,
+        peak_rss_mb: float | None = None,
+        checkpoint_update: dict[str, Any] | None = None,
+        error_summary: str | None = None,
+        finished: bool = False,
+    ) -> None:
+        with self.transaction() as conn:
+            existing = conn.execute(
+                "SELECT checkpoint_json, peak_rss_mb FROM pipeline_runs WHERE run_id = ?",
+                (run_id,),
+            ).fetchone()
+            cp = json.loads(existing["checkpoint_json"]) if existing else {}
+            if checkpoint_update:
+                cp.update(checkpoint_update)
+            new_peak = existing["peak_rss_mb"] if existing else 0.0
+            if peak_rss_mb is not None and peak_rss_mb > new_peak:
+                new_peak = peak_rss_mb
+
+            fields = ["current_stage = ?", "checkpoint_json = ?", "peak_rss_mb = ?"]
+            values: list[Any] = [stage, json.dumps(cp, ensure_ascii=False), new_peak]
+            if status is not None:
+                fields.append("status = ?")
+                values.append(status)
+            if selected_topic_id is not None:
+                fields.append("selected_topic_id = ?")
+                values.append(selected_topic_id)
+            if draft_media_id is not None:
+                fields.append("draft_media_id = ?")
+                values.append(draft_media_id)
+            if error_summary is not None:
+                fields.append("error_summary = ?")
+                values.append(error_summary)
+            if finished:
+                fields.append("finished_at = ?")
+                values.append(utc_now_iso())
+
+            values.append(run_id)
+            conn.execute(
+                f"UPDATE pipeline_runs SET {', '.join(fields)} WHERE run_id = ?",
+                values,
+            )
+
+    def record_api_usage(
+        self,
+        run_id: str,
+        provider: str,
+        model: str,
+        stage: str,
+        *,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        image_count: int = 0,
+        cost_usd: float = 0.0,
+        latency_ms: int = 0,
+        status: str = "OK",
+    ) -> None:
+        with self.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO api_usage_log
+                (run_id, provider, model, stage, input_tokens, output_tokens,
+                 image_count, cost_usd, latency_ms, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    run_id,
+                    provider,
+                    model,
+                    stage,
+                    input_tokens,
+                    output_tokens,
+                    image_count,
+                    cost_usd,
+                    latency_ms,
+                    status,
+                    utc_now_iso(),
+                ),
+            )
+            conn.execute(
+                """
+                UPDATE pipeline_runs
+                SET total_cost_usd = total_cost_usd + ?
+                WHERE run_id = ?
+                """,
+                (cost_usd, run_id),
+            )
+
+    def get_run_cost_usd(self, run_id: str) -> float:
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(cost_usd), 0.0) AS total FROM api_usage_log WHERE run_id = ?",
+                (run_id,),
+            ).fetchone()
+            return float(row["total"]) if row else 0.0
+
+    def get_month_cost_usd(self, year_month: str | None = None) -> float:
+        """查询自然月（UTC YYYY-MM）累计 API 费用。"""
+        ym = year_month or datetime.now(timezone.utc).strftime("%Y-%m")
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(cost_usd), 0.0) AS total FROM api_usage_log WHERE created_at LIKE ?",
+                (f"{ym}%",),
+            ).fetchone()
+            return float(row["total"]) if row else 0.0
+
+    def log_compliance(
+        self,
+        run_id: str,
+        stage: str,
+        rule_id: str,
+        action: str,
+        matched_snippet: str = "",
+    ) -> None:
+        with self.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO compliance_audit_log
+                (run_id, stage, rule_id, action, matched_snippet, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (run_id, stage, rule_id, action, matched_snippet[:300], utc_now_iso()),
+            )
+
+    def get_recent_published_topics(self, days: int = 30) -> list[dict[str, Any]]:
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+        with self.transaction() as conn:
+            rows = conn.execute(
+                "SELECT * FROM published_topics WHERE created_at >= ? ORDER BY created_at DESC",
+                (cutoff,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def record_published_topic(
+        self,
+        topic_hash: str,
+        entity_fingerprint: str,
+        title: str,
+        key_facts: list[str],
+        draft_media_id: str = "",
+        created_at: str | None = None,
+    ) -> None:
+        with self.transaction() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO published_topics
+                (topic_hash, entity_fingerprint, title, key_facts_json, draft_media_id, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    topic_hash,
+                    entity_fingerprint,
+                    title,
+                    json.dumps(key_facts, ensure_ascii=False),
+                    draft_media_id,
+                    created_at or utc_now_iso(),
+                ),
+            )

@@ -1,0 +1,36 @@
+# 内容质量标准与科技杂志视觉规范
+editorial:
+  normal_min_chars: 500
+  normal_max_chars: 800
+  special_max_chars: 1200
+  special_topic_min_score: 90.0
+  max_opening_chars: 80
+  max_sentences_per_paragraph: 3
+  title_target_max_chars: 26
+  title_hard_max_chars: 28
+  candidate_title_count: 10
+  min_inline_images: 6
+  max_inline_images: 9
+  cover_width: 900
+  cover_height: 383
+  min_topic_score: 72.0
+  dedup_window_days: 30
+  min_qa_score: 80.0
+  max_qa_retries: 2
+
+visual_brand:
+  name: "热乎的AI早茶 2.0"
+  palette:
+    bg_cream: "#F7F5F0"
+    card_bg: "#FFFFFF"
+    ink_primary: "#1F242B"
+    ink_secondary: "#5B6472"
+    accent_indigo: "#2646D6"
+    accent_amber: "#D97706"
+    accent_teal: "#0F766E"
+    border_light: "#E5E2DC"
+  magazine_prompt_prefix: >
+    Editorial tech magazine illustration in the style of The Economist and Wired,
+    clean geometric composition, warm off-white paper background (#F7F5F0),
+    deep indigo (#2646D6) and warm amber (#D97706) accents, crisp lighting,
+    minimalist infographic aesthetic, zero garbled text, no watermarks, no realistic human faces.

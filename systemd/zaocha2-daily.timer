@@ -1,0 +1,13 @@
+[Unit]
+Description=热乎的AI早茶 2.0 每日 06:00 (北京时间) 定时触发器
+
+[Timer]
+# 每日北京时间 06:00 触发，确保 07:30 前写入草稿箱
+OnCalendar=*-*-* 06:00:00 Asia/Shanghai
+AccuracySec=30s
+# 宕机恢复后不在非早间时段误补发
+Persistent=false
+Unit=zaocha2-daily.service
+
+[Install]
+WantedBy=timers.target

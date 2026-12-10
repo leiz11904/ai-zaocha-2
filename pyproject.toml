@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zaocha2"
+version = "2.0.0"
+description = "热乎的AI早茶 2.0 — 轻量、国内合规、爆款导向的全自动精品微信公众号生产系统"
+requires-python = ">=3.11"
+dependencies = [
+    "httpx>=0.27,<1.0",
+    "PyYAML>=6.0,<7.0",
+    "beautifulsoup4>=4.12,<5.0",
+    "lxml>=5.0,<6.0",
+    "feedparser>=6.0,<7.0",
+    "Pillow>=10.0,<12.0",
+    "matplotlib>=3.8,<4.0",
+    "Jinja2>=3.1,<4.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0,<9.0",
+]
+
+[project.scripts]
+zaocha2 = "zaocha2.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

@@ -1,0 +1,86 @@
+# 热点信源白名单与分层权重配置
+# 仅采集公开、可追溯、低时政风险的一手科技与AI信源，严禁洗稿转载
+collection:
+  lookback_hours: 36
+  max_items_per_source: 25
+  max_total_items: 200
+  request_timeout_sec: 10
+  max_retries: 2
+  user_agent: "AI-Zaocha2-Bot/2.0 (+https://github.com/ai-zaocha)"
+
+sources:
+  # 一级官方一手源（高权重，可作为事实核查主源）
+  - name: "OpenAI News"
+    url: "https://openai.com/news/rss.xml"
+    type: "rss"
+    tier: "primary_official"
+    weight: 1.0
+    lang: "en"
+    license_note: "官方公开新闻RSS，仅作事实引用与来源标注"
+  - name: "Google DeepMind Blog"
+    url: "https://deepmind.google/blog/rss.xml"
+    type: "rss"
+    tier: "primary_official"
+    weight: 1.0
+    lang: "en"
+    license_note: "官方公开技术博客RSS"
+  - name: "Google AI Blog"
+    url: "https://blog.google/technology/ai/rss/"
+    type: "rss"
+    tier: "primary_official"
+    weight: 1.0
+    lang: "en"
+    license_note: "官方公开技术博客RSS"
+  - name: "Hugging Face Blog"
+    url: "https://huggingface.co/blog/feed.xml"
+    type: "rss"
+    tier: "primary_official"
+    weight: 0.95
+    lang: "en"
+    license_note: "开源社区官方博客RSS"
+  - name: "arXiv cs.AI"
+    url: "https://rss.arxiv.org/rss/cs.AI"
+    type: "rss"
+    tier: "primary_official"
+    weight: 0.85
+    lang: "en"
+    license_note: "公开预印本论文摘要"
+  - name: "arXiv cs.CL"
+    url: "https://rss.arxiv.org/rss/cs.CL"
+    type: "rss"
+    tier: "primary_official"
+    weight: 0.85
+    lang: "en"
+    license_note: "公开预印本论文摘要"
+
+  # 二级海外高热度社区源（验证跨源共振与开发者痛点）
+  - name: "Hacker News AI"
+    url: "https://hnrss.org/newest?q=AI+OR+LLM+OR+Claude+OR+Gemini+OR+OpenAI+OR+DeepSeek&points=80"
+    type: "rss"
+    tier: "community"
+    weight: 0.80
+    lang: "en"
+    license_note: "社区公开讨论线索，须回溯至原始官方链接核验"
+  - name: "GitHub Trending AI"
+    url: "https://mshibanami.github.io/GitHubTrendingRSS/daily/python.xml"
+    type: "rss"
+    tier: "community"
+    weight: 0.80
+    lang: "en"
+    license_note: "GitHub开源项目公开趋势"
+
+  # 三级中文科技信号源（仅提取标题/时间/链接用于国内关注度验证，严禁转载正文）
+  - name: "机器之心"
+    url: "https://www.jiqizhixin.com/rss"
+    type: "rss"
+    tier: "cn_signal"
+    weight: 0.70
+    lang: "zh"
+    license_note: "仅作中文关注度信号，禁止照搬正文，必须回溯一手源"
+  - name: "量子位"
+    url: "https://www.qbitai.com/feed"
+    type: "rss"
+    tier: "cn_signal"
+    weight: 0.70
+    lang: "zh"
+    license_note: "仅作中文关注度信号，禁止照搬正文，必须回溯一手源"

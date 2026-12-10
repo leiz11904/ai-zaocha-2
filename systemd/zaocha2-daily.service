@@ -1,0 +1,33 @@
+[Unit]
+Description=热乎的AI早茶 2.0 每日精品公众号生产任务
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=Andy
+Group=Andy
+WorkingDirectory=/opt/zaocha2
+EnvironmentFile=/etc/zaocha2/secrets.env
+Environment=ZAOCHA2_CONFIG_DIR=/opt/zaocha2/config
+Environment=ZAOCHA2_DATA_DIR=/var/lib/zaocha2
+# 正式启用前请先完成授权与实测验收；此处默认开启完整生产标志
+ExecStart=/opt/zaocha2/.venv/bin/zaocha2 run --allow-paid-api --allow-live-upload --send-notify
+
+# 内核级轻量化与防干扰约束（4GB服务器，绝不侵占OpenClaw内存与CPU）
+MemoryHigh=260M
+MemoryMax=300M
+CPUQuota=60%
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+TimeoutStartSec=4800
+
+# 安全加固
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/zaocha2
+
+[Install]
+WantedBy=multi-user.target
