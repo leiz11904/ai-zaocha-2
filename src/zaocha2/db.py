@@ -174,6 +174,29 @@ CREATE TABLE IF NOT EXISTS wechat_analytics (
     created_at TEXT NOT NULL,
     UNIQUE(draft_media_id, stat_date)
 );
+
+CREATE TABLE IF NOT EXISTS editorial_feedback (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    target_keyword TEXT NOT NULL,
+    vote TEXT NOT NULL CHECK(vote IN ('like', 'reject')),
+    weight_delta REAL NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_editorial_feedback_kw ON editorial_feedback(target_keyword);
+
+CREATE TABLE IF NOT EXISTS source_fetch_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    source_name TEXT NOT NULL,
+    source_tier TEXT NOT NULL,
+    status TEXT NOT NULL,
+    http_status INTEGER NOT NULL DEFAULT 0,
+    raw_entries INTEGER NOT NULL DEFAULT 0,
+    kept_entries INTEGER NOT NULL DEFAULT 0,
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -400,3 +423,63 @@ class Database:
                     created_at or utc_now_iso(),
                 ),
             )
+
+    def add_editorial_feedback(
+        self,
+        target_keyword: str,
+        vote: str,
+        *,
+        weight_delta: float | None = None,
+        reason: str = "",
+    ) -> None:
+        if vote not in ("like", "reject"):
+            raise ValueError("vote 必须为 'like' 或 'reject'")
+        delta = weight_delta if weight_delta is not None else (6.0 if vote == "like" else -10.0)
+        with self.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO editorial_feedback (target_keyword, vote, weight_delta, reason, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (target_keyword.strip().lower(), vote, float(delta), reason.strip(), utc_now_iso()),
+            )
+
+    def get_editorial_feedback(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self.transaction() as conn:
+            rows = conn.execute(
+                "SELECT * FROM editorial_feedback ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def log_source_fetch(
+        self,
+        run_id: str,
+        source_name: str,
+        source_tier: str,
+        status: str,
+        *,
+        http_status: int = 0,
+        raw_entries: int = 0,
+        kept_entries: int = 0,
+        detail: str = "",
+    ) -> None:
+        with self.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO source_fetch_log
+                (run_id, source_name, source_tier, status, http_status, raw_entries, kept_entries, detail, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    run_id,
+                    source_name,
+                    source_tier,
+                    status,
+                    http_status,
+                    raw_entries,
+                    kept_entries,
+                    detail[:300],
+                    utc_now_iso(),
+                ),
+            )
+

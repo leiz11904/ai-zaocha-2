@@ -1,11 +1,13 @@
-"""模块1：多来源热点采集引擎（零浏览器、低内存、可追溯来源）。"""
+"""模块1：高价值热点采集引擎（支持 RSS/Atom、HF Trending API、HN Algolia 真实热度 API；学术占比硬限 <=10%；零 BS4 警告）。"""
 
 from __future__ import annotations
 
 import hashlib
+import html
 import logging
+import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -18,6 +20,15 @@ from zaocha2.config import AppConfig
 from zaocha2.db import Database, utc_now_iso
 
 logger = logging.getLogger("zaocha2.collector")
+
+AI_RELEVANCE_PATTERN = re.compile(
+    r"\b(ai|llm|gpt|claude|gemini|deepseek|qwen|kimi|llama|mistral|openai|anthropic|"
+    r"deepmind|hugging\s*face|nvidia|gb10|dgx|blackwell|cuda|gpu|npu|vllm|ollama|llama\.cpp|"
+    r"agent|coding\s*agent|copilot|cursor|windsurf|codex|mcp|rag|inference|quantization|"
+    r"fine-?tun|open\s*weights?|benchmark|swe-bench|multimodal|diffusion|sora|veo|nano\s*banana)\b"
+    r"|(人工智能|大模型|开源模型|智能体|算力|显卡|推理|微调|编程助手|具身智能|多模态|通义千问|深度求索|智谱|豆包|月之暗面)",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -33,12 +44,30 @@ class RawItem:
     license_note: str = ""
     weight: float = 0.8
     lang: str = "en"
+    category: str = "general"
+    engagement: dict[str, int | float] = field(default_factory=dict)
+
+
+@dataclass
+class SourceDiagnostic:
+    source_name: str
+    source_tier: str
+    status: str           # OK | NO_NEW_IN_WINDOW | EMPTY_FEED | ERROR
+    http_status: int
+    raw_entries: int
+    kept_entries: int
+    detail: str = ""
 
 
 def _strip_html(raw: str, max_len: int = 800) -> str:
+    """安全清洗 HTML 摘要，对纯文本/URL 跳过 BeautifulSoup，彻底消除 MarkupResemblesLocatorWarning。"""
     if not raw:
         return ""
-    soup = BeautifulSoup(raw, "lxml")
+    s = str(raw).strip()
+    if "<" not in s and ">" not in s:
+        cleaned = html.unescape(s)
+        return " ".join(cleaned.split())[:max_len]
+    soup = BeautifulSoup(s, "lxml")
     text = " ".join(soup.get_text(" ", strip=True).split())
     return text[:max_len]
 
@@ -48,15 +77,15 @@ def _parse_entry_time(entry: Any) -> datetime:
         val = getattr(entry, key, None) or (entry.get(key) if isinstance(entry, dict) else None)
         if val:
             return datetime(*val[:6], tzinfo=timezone.utc)
-    for key in ("published", "updated"):
+    for key in ("published", "updated", "created_at", "lastModified"):
         raw = getattr(entry, key, None) or (entry.get(key) if isinstance(entry, dict) else None)
         if raw:
             try:
-                dt = parsedate_to_datetime(raw)
+                dt = parsedate_to_datetime(str(raw))
                 return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
             except (TypeError, ValueError):
                 try:
-                    dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+                    dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
                     return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
                 except ValueError:
                     pass
@@ -68,20 +97,24 @@ def _content_hash(title: str, url: str) -> str:
 
 
 class HotspotCollector:
-    """多来源 RSS/Atom 采集器，严格控制单源超时、总条目上限与时效窗口。"""
+    """多来源热点采集器：支持 RSS/Atom、HF Trending API、HN Algolia API，严格限制学术论文占比 <=10%。"""
 
     def __init__(self, config: AppConfig, db: Database) -> None:
         self.config = config
         self.db = db
         coll = config.sources.get("collection", {})
-        self.lookback_hours = int(coll.get("lookback_hours", 36))
-        self.max_items_per_source = int(coll.get("max_items_per_source", 25))
-        self.max_total_items = int(coll.get("max_total_items", 200))
+        self.lookback_hours = int(coll.get("lookback_hours", 72))
+        self.cn_lookback_hours = int(coll.get("cn_lookback_hours", 48))
+        self.max_items_per_source = int(coll.get("max_items_per_source", 15))
+        self.max_total_items = int(coll.get("max_total_items", 120))
+        self.max_academic_ratio = float(coll.get("max_academic_ratio", 0.10))
+        self.max_academic_items = int(coll.get("max_academic_items", 6))
         self.timeout_sec = float(coll.get("request_timeout_sec", 10))
         self.max_retries = min(int(coll.get("max_retries", 2)), 2)
         self.user_agent = str(coll.get("user_agent", "AI-Zaocha2-Bot/2.0"))
+        self.last_diagnostics: list[SourceDiagnostic] = []
 
-    def _fetch_feed_xml(self, url: str) -> str:
+    def _http_get(self, url: str) -> httpx.Response:
         last_exc: Exception | None = None
         for attempt in range(self.max_retries + 1):
             try:
@@ -92,73 +125,224 @@ class HotspotCollector:
                 ) as client:
                     resp = client.get(url)
                     resp.raise_for_status()
-                    return resp.text
+                    return resp
             except (httpx.TimeoutException, httpx.TransportError, httpx.HTTPStatusError) as exc:
                 last_exc = exc
                 if attempt < self.max_retries:
                     time.sleep(1.5 * (attempt + 1))
                     continue
                 break
-        raise RuntimeError(f"采集源 {url} 失败: {last_exc}") from last_exc
+        raise RuntimeError(f"请求失败: {last_exc}") from last_exc
+
+    def _collect_hf_trending(
+        self, src: dict[str, Any], resp: httpx.Response, seen_urls: set[str]
+    ) -> tuple[list[RawItem], int]:
+        models = resp.json()
+        if not isinstance(models, list):
+            return [], 0
+        out: list[RawItem] = []
+        limit = int(src.get("max_items", self.max_items_per_source))
+        for m in models:
+            if len(out) >= limit:
+                break
+            model_id = str(m.get("id") or m.get("modelId") or "").strip()
+            if not model_id:
+                continue
+            url = f"https://huggingface.co/{model_id}"
+            if url in seen_urls:
+                continue
+            likes = int(m.get("likes") or 0)
+            downloads = int(m.get("downloads") or 0)
+            trending = float(m.get("trendingScore") or 0.0)
+            pipe_tag = str(m.get("pipeline_tag") or "model")
+            tags = [str(t) for t in (m.get("tags") or [])[:6]]
+            title = f"Hugging Face Trending Open Model: {model_id} ({pipe_tag})"
+            summary = (
+                f"Open weights model {model_id} trending on Hugging Face "
+                f"(trendingScore={trending:.1f}, likes={likes}, downloads={downloads}, tags={', '.join(tags)})."
+            )
+            pub_dt = _parse_entry_time(m)
+            seen_urls.add(url)
+            out.append(
+                RawItem(
+                    source_name=src["name"],
+                    source_tier=src.get("tier", "open_source_release"),
+                    source_url=url,
+                    title=title,
+                    summary=summary,
+                    published_at=pub_dt.isoformat(timespec="seconds"),
+                    fetched_at=utc_now_iso(),
+                    content_hash=_content_hash(title, url),
+                    license_note=src.get("license_note", ""),
+                    weight=float(src.get("weight", 1.0)),
+                    lang="en",
+                    category=src.get("category", "open_source_model"),
+                    engagement={
+                        "hf_trending_score": round(trending, 2),
+                        "hf_likes": likes,
+                        "hf_downloads": downloads,
+                    },
+                )
+            )
+        return out, len(models)
+
+    def _collect_hn_algolia(
+        self, src: dict[str, Any], resp: httpx.Response, cutoff: datetime, seen_urls: set[str]
+    ) -> tuple[list[RawItem], int]:
+        hits = resp.json().get("hits", [])
+        out: list[RawItem] = []
+        limit = int(src.get("max_items", self.max_items_per_source))
+        require_ai = bool(src.get("require_ai_filter", True))
+        for h in hits:
+            if len(out) >= limit:
+                break
+            title = _strip_html(h.get("title") or "", max_len=240)
+            obj_id = str(h.get("objectID") or "")
+            url = (h.get("url") or f"https://news.ycombinator.com/item?id={obj_id}").strip()
+            if not title or not url or url in seen_urls:
+                continue
+            pub_dt = _parse_entry_time(h)
+            if pub_dt < cutoff:
+                continue
+            if require_ai and not AI_RELEVANCE_PATTERN.search(title):
+                continue
+            points = int(h.get("points") or 0)
+            comments = int(h.get("num_comments") or 0)
+            hn_link = f"https://news.ycombinator.com/item?id={obj_id}"
+            summary = f"Hacker News real community discussion ({points} points, {comments} comments). Discussion: {hn_link}"
+            seen_urls.add(url)
+            out.append(
+                RawItem(
+                    source_name=src["name"],
+                    source_tier=src.get("tier", "community_real_heat"),
+                    source_url=url,
+                    title=title,
+                    summary=summary,
+                    published_at=pub_dt.isoformat(timespec="seconds"),
+                    fetched_at=utc_now_iso(),
+                    content_hash=_content_hash(title, url),
+                    license_note=src.get("license_note", ""),
+                    weight=float(src.get("weight", 1.0)),
+                    lang="en",
+                    category=src.get("category", "community_discussion"),
+                    engagement={"hn_points": points, "hn_comments": comments},
+                )
+            )
+        return out, len(hits)
+
+    def _enforce_academic_cap(self, items: list[RawItem]) -> list[RawItem]:
+        """硬性保证学术论文在候选池中的占比 <= max_academic_ratio (默认 10%) 且 <= max_academic_items。"""
+        non_academic = [it for it in items if it.source_tier != "academic"]
+        academic = [it for it in items if it.source_tier == "academic"]
+        if not academic:
+            return non_academic[: self.max_total_items]
+        # 若 non_academic 为 N，使 A / (N + A) <= r => A <= N * r / (1 - r)
+        ratio_cap = int(len(non_academic) * self.max_academic_ratio / max(1.0 - self.max_academic_ratio, 0.01))
+        allowed_academic = min(self.max_academic_items, max(ratio_cap, 0))
+        kept = non_academic + academic[:allowed_academic]
+        return kept[: self.max_total_items]
 
     def collect_live(self, run_id: str, now_utc: datetime | None = None) -> list[RawItem]:
-        """在线采集所有配置信源（不消耗任何付费 API）。"""
+        """在线采集所有配置信源（纯零费用 HTTP GET），记录每个信源的完整诊断信息。"""
         now = now_utc or datetime.now(timezone.utc)
-        cutoff = now - timedelta(hours=self.lookback_hours)
         sources = self.config.sources.get("sources", [])
         items: list[RawItem] = []
         seen_urls: set[str] = set()
+        diagnostics: list[SourceDiagnostic] = []
 
         for src in sources:
-            if len(items) >= self.max_total_items:
-                break
-            try:
-                xml_text = self._fetch_feed_xml(src["url"])
-                parsed = feedparser.parse(xml_text)
-                count = 0
-                for entry in parsed.entries:
-                    if count >= self.max_items_per_source or len(items) >= self.max_total_items:
-                        break
-                    link = (entry.get("link") or "").strip()
-                    title = _strip_html(entry.get("title") or "", max_len=240)
-                    if not link or not title or link in seen_urls:
-                        continue
-                    pub_dt = _parse_entry_time(entry)
-                    if pub_dt < cutoff:
-                        continue
-                    summary = _strip_html(
-                        entry.get("summary") or entry.get("description") or "",
-                        max_len=800,
-                    )
-                    item = RawItem(
-                        source_name=src["name"],
-                        source_tier=src.get("tier", "community"),
-                        source_url=link,
-                        title=title,
-                        summary=summary,
-                        published_at=pub_dt.isoformat(timespec="seconds"),
-                        fetched_at=utc_now_iso(),
-                        content_hash=_content_hash(title, link),
-                        license_note=src.get("license_note", ""),
-                        weight=float(src.get("weight", 0.8)),
-                        lang=src.get("lang", "en"),
-                    )
-                    seen_urls.add(link)
-                    items.append(item)
-                    count += 1
-                logger.info("采集源 [%s] 获取 %d 条有效线索", src["name"], count)
-            except Exception as exc:
-                logger.warning("采集源 [%s] 跳过（%s）", src.get("name"), exc)
+            name = str(src["name"])
+            tier = str(src.get("tier", "community_real_heat"))
+            src_type = str(src.get("type", "rss"))
+            win_h = self.cn_lookback_hours if tier == "cn_signal" else self.lookback_hours
+            cutoff = now - timedelta(hours=win_h)
+            limit = int(src.get("max_items", self.max_items_per_source))
+            require_ai = bool(src.get("require_ai_filter", False))
 
-        self.save_items(run_id, items)
-        return items
+            try:
+                resp = self._http_get(src["url"])
+                if src_type == "hf_trending_api":
+                    fetched, raw_cnt = self._collect_hf_trending(src, resp, seen_urls)
+                elif src_type == "hn_algolia_api":
+                    fetched, raw_cnt = self._collect_hn_algolia(src, resp, cutoff, seen_urls)
+                else:
+                    parsed = feedparser.parse(resp.text)
+                    raw_cnt = len(parsed.entries)
+                    fetched = []
+                    for entry in parsed.entries:
+                        if len(fetched) >= limit:
+                            break
+                        link = (entry.get("link") or "").strip()
+                        title = _strip_html(entry.get("title") or "", max_len=240)
+                        if not link or not title or link in seen_urls:
+                            continue
+                        pub_dt = _parse_entry_time(entry)
+                        if pub_dt < cutoff:
+                            continue
+                        summary = _strip_html(
+                            entry.get("summary") or entry.get("description") or "",
+                            max_len=800,
+                        )
+                        if require_ai and not AI_RELEVANCE_PATTERN.search(f"{title} {summary}"):
+                            continue
+                        # GitHub Release 过滤 alpha/beta/rc/nightly/纯构建号噪声，并补齐仓库名前缀
+                        eng: dict[str, int | float] = {}
+                        if tier == "open_source_release":
+                            if re.search(r"\b(alpha|beta|rc\d*|nightly|dev)\b|^b\d{4,}", title, re.IGNORECASE):
+                                continue
+                            repo_label = name.replace("GitHub ", "").replace(" Releases", "").strip()
+                            if repo_label.lower() not in title.lower():
+                                title = f"{repo_label} Release {title}"
+                            eng["github_release"] = 1
+                        seen_urls.add(link)
+                        fetched.append(
+                            RawItem(
+                                source_name=name,
+                                source_tier=tier,
+                                source_url=link,
+                                title=title,
+                                summary=summary,
+                                published_at=pub_dt.isoformat(timespec="seconds"),
+                                fetched_at=utc_now_iso(),
+                                content_hash=_content_hash(title, link),
+                                license_note=src.get("license_note", ""),
+                                weight=float(src.get("weight", 0.85)),
+                                lang=src.get("lang", "en"),
+                                category=src.get("category", "general"),
+                                engagement=eng,
+                            )
+                        )
+
+                items.extend(fetched)
+                if raw_cnt == 0:
+                    st, detail = "EMPTY_FEED", "HTTP 200 但 RSS/API 返回 0 条目（源站可能失效或反爬）"
+                elif len(fetched) == 0:
+                    st, detail = "NO_NEW_IN_WINDOW", f"近 {win_h}h 内无新增符合条件条目（原始共 {raw_cnt} 条）"
+                else:
+                    st, detail = "OK", f"获取 {len(fetched)} 条有效线索（原始 {raw_cnt} 条）"
+                diag = SourceDiagnostic(name, tier, st, resp.status_code, raw_cnt, len(fetched), detail)
+                diagnostics.append(diag)
+                self.db.log_source_fetch(
+                    run_id, name, tier, st,
+                    http_status=resp.status_code, raw_entries=raw_cnt, kept_entries=len(fetched), detail=detail
+                )
+            except Exception as exc:
+                diag = SourceDiagnostic(name, tier, "ERROR", 0, 0, 0, str(exc)[:200])
+                diagnostics.append(diag)
+                self.db.log_source_fetch(run_id, name, tier, "ERROR", detail=str(exc)[:200])
+                logger.warning("采集源 [%s] 失败: %s", name, exc)
+
+        final_items = self._enforce_academic_cap(items)
+        self.last_diagnostics = diagnostics
+        self.save_items(run_id, final_items)
+        return final_items
 
     def ingest_offline_items(self, run_id: str, raw_records: list[dict[str, Any]]) -> list[RawItem]:
-        """离线回归与单元测试专用：注入历史热点线索并持久化到 SQLite。"""
+        """离线回归与单元测试专用：注入历史热点线索并执行学术占比控制与持久化。"""
         items: list[RawItem] = []
         seen: set[str] = set()
         now_iso = utc_now_iso()
-        for rec in raw_records[: self.max_total_items]:
+        for rec in raw_records:
             url = str(rec["source_url"]).strip()
             title = str(rec["title"]).strip()
             if not url or not title or url in seen:
@@ -169,18 +353,21 @@ class HotspotCollector:
                     source_name=str(rec["source_name"]),
                     source_tier=str(rec.get("source_tier", "primary_official")),
                     source_url=url,
-                    title=title,
-                    summary=str(rec.get("summary", ""))[:800],
+                    title=_strip_html(title, max_len=240),
+                    summary=_strip_html(str(rec.get("summary", "")), max_len=800),
                     published_at=str(rec.get("published_at", now_iso)),
                     fetched_at=now_iso,
                     content_hash=_content_hash(title, url),
                     license_note=str(rec.get("license_note", "离线回归样本")),
                     weight=float(rec.get("weight", 0.9)),
                     lang=str(rec.get("lang", "en")),
+                    category=str(rec.get("category", "general")),
+                    engagement=dict(rec.get("engagement") or {}),
                 )
             )
-        self.save_items(run_id, items)
-        return items
+        final_items = self._enforce_academic_cap(items)
+        self.save_items(run_id, final_items)
+        return final_items
 
     def save_items(self, run_id: str, items: list[RawItem]) -> None:
         with self.db.transaction() as conn:

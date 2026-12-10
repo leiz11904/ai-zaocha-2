@@ -1,4 +1,4 @@
-"""模块2：事件聚类、爆款选题评分与 30 天选题去重引擎（低内存纯 Python 实现）。"""
+"""模块2：事件聚类、6维爆款选题评分（拒绝转载数等同热度）与 30 天选题去重引擎。"""
 
 from __future__ import annotations
 
@@ -15,32 +15,38 @@ from zaocha2.collector import RawItem
 from zaocha2.config import AppConfig
 from zaocha2.db import Database
 
-# 关键 AI 实体与事件动作词表（用于精准聚类与实质性进展判定）
 ENTITY_PATTERN = re.compile(
     r"\b(openai|gpt-?[\d\.a-z]+|o[134]-?[a-z]*|anthropic|claude[\s\-]?[\d\.a-z]*|"
-    r"google|deepmind|gemini[\s\-]?[\d\.a-z]*|nano\s*banana[\s\d\.]*|"
+    r"google|deepmind|gemini[\s\-]?[\d\.a-z]*|google\s*ai\s*ultra|nano\s*banana[\s\d\.]*|"
     r"deepseek[\s\-]?[a-z\d\.]*|qwen[\s\-]?[\d\.a-z]*|kimi[\s\-]?[a-z\d\.]*|"
-    r"llama[\s\-]?[\d\.a-z]*|mistral[\s\-]?[\d\.a-z]*|cursor|windsurf|devin|"
-    r"sora|veo|midjourney|hugging\s*face|nvidia|cuda|vllm|ollama|mcp|openclaw)\b"
+    r"llama[\s\-]?[\d\.a-z]*|mistral[\s\-]?[\d\.a-z]*|cursor|windsurf|devin|codex|cline|"
+    r"sora|veo|midjourney|hugging\s*face|nvidia|gb10|dgx\s*spark|rtx\s*\d+[a-z]*|"
+    r"blackwell|cuda|vllm|ollama|llama\.cpp|mcp|openclaw)\b"
     r"|(通义千问|深度求索|智谱|豆包|月之暗面|混元|文心|阶跃星辰|稀宇|可灵|即梦)",
     re.IGNORECASE,
 )
 
-BREAKTHROUGH_KEYWORDS = [
-    "open source", "open-source", "open weights", "开源", "发布", "release", "launch",
-    "price cut", "降价", "腰斩", "免费", "free", "api", "benchmark", "sota",
-    "reasoning", "agent", "coding", "multimodal", "context", "1m", "real-time", "突破",
+# 维度1：产品发布 / 编程工具 / 开源权重 / AI硬件实测 / 会员权益 / 价格变动
+PRODUCT_PRACTICAL_SIGNALS = [
+    "open source", "open-source", "open weights", "开源", "release", "v0.", "v1.", "v2.",
+    "coding agent", "claude code", "codex", "cursor", "cli", "sdk", "api", "plugin",
+    "dgx spark", "gb10", "rtx", "blackwell", "apple silicon", "local", "本地部署", "实测",
+    "hands-on", "benchmark", "throughput", "tok/s", "latency", "quantization", "fp8",
+    "ultra", "pro plan", "subscription", "third-party", "credits", "quota", "权益", "会员",
+    "price cut", "pricing", "降价", "免费", "free tier", "cost",
 ]
 
-READER_VALUE_KEYWORDS = [
-    "developer", "coding", "workflow", "local", "free", "price", "cost", "api",
-    "browser", "excel", "office", "video", "image", "cli", "plugin", "工具",
-    "效率", "实用", "实测", "开发者", "职场", "成本", "本地部署", "免费用",
+# 维度2：信息差与读者切身价值（今天就能用/省钱/拿到权益/工程避坑）
+INFO_GAP_AND_VALUE_SIGNALS = [
+    "third-party", "membership", "ultra", "free", "price", "cost", "save", "credits", "quota",
+    "how to", "hands-on", "real-world", "tested", "实测", "对比", "省钱", "权益", "门槛",
+    "workflow", "developer", "local", "consumer gpu", "single gpu", "gb10", "mac mini",
+    "open weights", "self-host", "replace", "migration", "升级", "降本", "提速",
 ]
 
 DATA_VISUAL_PATTERN = re.compile(
-    r"(\$\d+(?:\.\d+)?|\d+(?:\.\d+)?%|\d+(?:\.\d+)?x|\d+[KMB]\b|\d+\s*tokens?|"
-    r"benchmark|swe-bench|mmlu|gpqa|aime|价格|降幅|速度|吞吐|延迟|跑分|对比)",
+    r"(\$\d+(?:\.\d+)?|\d+(?:\.\d+)?%|\d+(?:\.\d+)?[xX倍]|\d+(?:\.\d+)?\s*(?:tok/s|tokens?/s|ms|GB|TB|K|M|B)\b|"
+    r"benchmark|swe-bench|mmlu|gpqa|aime|价格|降幅|速度|吞吐|延迟|跑分|对比|实测)",
     re.IGNORECASE,
 )
 
@@ -62,6 +68,7 @@ class TopicCluster:
     dedup_status: str = "PASS"          # PASS | PASS_SUBSTANTIVE_UPDATE | DUPLICATE_BLOCKED
     dedup_reason: str = ""
     compliance_status: str = "PENDING"
+    positioning_status: str = "PENDING"
     topic_hash: str = field(default="")
 
     def __post_init__(self) -> None:
@@ -102,7 +109,7 @@ def _cosine_sim(a: Counter[str], b: Counter[str]) -> float:
 
 
 class TopicEngine:
-    """事件聚类、爆款选题评分与 30 天去重引擎。"""
+    """事件聚类、6维爆款选题评分（真实热度 + 实测/权益/硬件价值 + 人工反馈）与 30 天去重引擎。"""
 
     def __init__(self, config: AppConfig, db: Database) -> None:
         self.config = config
@@ -111,11 +118,11 @@ class TopicEngine:
         self.min_topic_score = float(ed.get("min_topic_score", 72.0))
         self.dedup_window_days = int(ed.get("dedup_window_days", 30))
 
-    def cluster_items(self, items: list[RawItem], sim_threshold: float = 0.28) -> list[list[RawItem]]:
-        """轻量贪心聚类：实体重叠 + 词袋余弦相似度，零额外内存开销。"""
+    def cluster_items(self, items: list[RawItem], sim_threshold: float = 0.42) -> list[list[RawItem]]:
+        """防雪球聚类：仅与簇种子条目比对相似度，避免仅共享泛实体(OpenAI/AI)导致跨事件乱合并。"""
         clusters: list[list[RawItem]] = []
-        cluster_vecs: list[Counter[str]] = []
-        cluster_ents: list[set[str]] = []
+        seed_vecs: list[Counter[str]] = []
+        seed_ents: list[set[str]] = []
 
         for item in items:
             text = f"{item.title} {item.summary}"
@@ -124,53 +131,110 @@ class TopicEngine:
 
             best_idx = -1
             best_score = 0.0
-            for idx, c_vec in enumerate(cluster_vecs):
-                sim = _cosine_sim(vec, c_vec)
-                ent_overlap = len(ents & cluster_ents[idx])
-                combined = sim + (0.22 if ent_overlap >= 2 else (0.12 if ent_overlap == 1 else 0.0))
+            for idx, s_vec in enumerate(seed_vecs):
+                sim = _cosine_sim(vec, s_vec)
+                ent_overlap = len(ents & seed_ents[idx])
+                # 必须有真实文本相似度支撑；仅单实体重合绝不强行合并
+                if sim < 0.22:
+                    continue
+                combined = sim + (0.18 if ent_overlap >= 2 else (0.06 if ent_overlap == 1 else 0.0))
                 if combined > best_score:
                     best_score = combined
                     best_idx = idx
 
             if best_idx >= 0 and best_score >= sim_threshold:
                 clusters[best_idx].append(item)
-                cluster_vecs[best_idx].update(vec)
-                cluster_ents[best_idx].update(ents)
             else:
                 clusters.append([item])
-                cluster_vecs.append(vec)
-                cluster_ents.append(ents)
+                seed_vecs.append(vec)
+                seed_ents.append(ents)
 
         return clusters
+
+    def _compute_feedback_adjustment(
+        self, lower_text: str, feedbacks: list[dict[str, Any]]
+    ) -> float:
+        """根据数据库中的真实人工偏好反馈调整分数（范围 -15 ~ +10，无反馈时严格为 0）。"""
+        if not feedbacks:
+            return 0.0
+        delta = 0.0
+        seen_kw: set[str] = set()
+        for fb in feedbacks:
+            kw = str(fb.get("target_keyword", "")).strip().lower()
+            if not kw or kw in seen_kw:
+                continue
+            if kw in lower_text:
+                seen_kw.add(kw)
+                delta += float(fb.get("weight_delta", 0.0))
+        return round(max(-15.0, min(10.0, delta)), 2)
 
     def _score_cluster(
         self,
         group: list[RawItem],
         now_utc: datetime,
+        feedbacks: list[dict[str, Any]],
     ) -> tuple[float, dict[str, float]]:
         combined_text = " ".join(f"{it.title} {it.summary}" for it in group)
         lower_text = combined_text.lower()
+        tiers = {it.source_tier for it in group}
+        categories = {it.category for it in group}
 
-        # 1. 信息增量与突破性 (30分)
-        bt_hits = sum(1 for kw in BREAKTHROUGH_KEYWORDS if kw in lower_text)
-        has_primary = any(it.source_tier == "primary_official" for it in group)
-        score_delta = min(30.0, 10.0 + bt_hits * 4.5 + (6.0 if has_primary else 0.0))
+        # 1. 产品/工程实测与工具落地价值 (25分)
+        prod_hits = sum(1 for kw in PRODUCT_PRACTICAL_SIGNALS if kw in lower_text)
+        high_value_cat_bonus = 7.0 if (
+            categories & {"product_release", "coding_tool", "ai_hardware", "open_source_model", "local_inference", "hands_on_review"}
+        ) else 0.0
+        primary_or_release_bonus = 5.0 if (tiers & {"primary_official", "open_source_release"}) else 0.0
+        score_practical = min(25.0, 7.0 + prod_hits * 3.5 + high_value_cat_bonus + primary_or_release_bonus)
 
-        # 2. 读者切身相关性 (25分)
-        rv_hits = sum(1 for kw in READER_VALUE_KEYWORDS if kw in lower_text)
-        score_reader = min(25.0, 7.0 + rv_hits * 3.8)
+        # 2. 信息差与读者切身利益 (25分)：会员权益、硬件实测、省钱/免费、编程工作流、应用商店/新入口
+        gap_hits = sum(1 for kw in INFO_GAP_AND_VALUE_SIGNALS if kw in lower_text)
+        perk_or_hw_bonus = 0.0
+        if any(k in lower_text for k in ("ultra", "third-party", "eligible coding agents", "credits", "权益", "会员", "free", "免费", "price", "降价", "1分钱", "2毛")):
+            perk_or_hw_bonus += 8.0
+        if any(k in lower_text for k in ("gb10", "dgx spark", "rtx", "hands-on", "24 hours", "small language models", "实测", "tok/s", "running local", "on your device")):
+            perk_or_hw_bonus += 8.0
+        if any(k in lower_text for k in ("app store", "artifacts", "coding agent", "open weights", "swe-bench", "performs comparably", "评测")):
+            perk_or_hw_bonus += 6.0
+        score_info_gap = min(25.0, 6.0 + gap_hits * 3.5 + perk_or_hw_bonus)
 
-        # 3. 多源共振热度 (20分)
-        distinct_sources = len({it.source_name for it in group})
-        distinct_tiers = len({it.source_tier for it in group})
-        score_resonance = min(20.0, distinct_sources * 5.5 + (distinct_tiers - 1) * 4.5)
+        # 3. 真实社区热度与讨论深度 (20分)：严禁把媒体转载数直接等同于热度
+        max_hn_pts = max((int(it.engagement.get("hn_points", 0)) for it in group), default=0)
+        max_hn_cmts = max((int(it.engagement.get("hn_comments", 0)) for it in group), default=0)
+        max_hf_trend = max((float(it.engagement.get("hf_trending_score", 0.0)) for it in group), default=0.0)
+        max_hf_likes = max((int(it.engagement.get("hf_likes", 0)) for it in group), default=0)
+        has_gh_release = any(it.engagement.get("github_release") for it in group)
 
-        # 4. 视觉化与真实数据对比潜力 (15分)
+        heat_pts = 0.0
+        if max_hn_pts > 0:
+            heat_pts = max(heat_pts, min(20.0, 9.0 + math.log10(max_hn_pts + 1) * 4.0 + math.log10(max_hn_cmts + 1) * 2.5))
+        if max_hf_trend > 0 or max_hf_likes > 0:
+            heat_pts = max(heat_pts, min(20.0, 10.0 + min(6.0, max_hf_trend / 5.0) + math.log10(max_hf_likes + 1) * 2.0))
+        if has_gh_release:
+            heat_pts = max(heat_pts, 13.5)
+        if heat_pts == 0.0:
+            distinct_tiers = len(tiers)
+            if "primary_official" in tiers and distinct_tiers >= 2:
+                heat_pts = 16.5
+            elif "primary_official" in tiers:
+                heat_pts = 15.0
+            elif "community_real_heat" in tiers:
+                heat_pts = 14.0
+            elif "cn_signal" in tiers:
+                heat_pts = 10.0
+            else:
+                heat_pts = 5.0
+        score_real_heat = round(min(20.0, heat_pts), 2)
+
+        # 4. 视觉化与真实对比潜力 (15分)：除量化数字外，对比型产品/硬件/权益/架构同样具备强可视化价值
         data_hits = len(DATA_VISUAL_PATTERN.findall(combined_text))
-        score_visual = min(15.0, 4.0 + data_hits * 3.2)
+        visual_topic_bonus = 4.0 if any(
+            k in lower_text for k in ("ultra", "coding agent", "app store", "gb10", "local", "small language", "performs comparably", "free", "免费", "对比", "评测", "1分钱")
+        ) else 0.0
+        score_visual = min(15.0, 5.5 + data_hits * 3.0 + visual_topic_bonus)
 
         # 5. 时效窗口 (10分)
-        newest_age_h = 36.0
+        newest_age_h = 72.0
         for it in group:
             try:
                 dt = datetime.fromisoformat(it.published_at.replace("Z", "+00:00"))
@@ -181,20 +245,31 @@ class TopicEngine:
         if newest_age_h <= 12:
             score_recency = 10.0
         elif newest_age_h <= 24:
-            score_recency = 8.5
-        elif newest_age_h <= 36:
+            score_recency = 9.0
+        elif newest_age_h <= 48:
+            score_recency = 8.0
+        elif newest_age_h <= 72:
             score_recency = 6.5
         else:
             score_recency = 3.0
 
+        # 6. 纯学术来源抑制（避免纯 arXiv 论文挤压产品与实测热点）
+        academic_penalty = -18.0 if tiers == {"academic"} else 0.0
+
+        # 7. 真实人工偏好反馈加成
+        feedback_adj = self._compute_feedback_adjustment(lower_text, feedbacks)
+
         breakdown = {
-            "info_delta_30": round(score_delta, 2),
-            "reader_value_25": round(score_reader, 2),
-            "multi_source_20": round(score_resonance, 2),
+            "practical_value_25": round(score_practical, 2),
+            "info_gap_value_25": round(score_info_gap, 2),
+            "real_community_heat_20": round(score_real_heat, 2),
             "visual_data_15": round(score_visual, 2),
             "recency_10": round(score_recency, 2),
+            "academic_penalty": academic_penalty,
+            "human_feedback_adj": feedback_adj,
         }
-        return round(sum(breakdown.values()), 2), breakdown
+        total = max(0.0, min(100.0, round(sum(breakdown.values()), 2)))
+        return total, breakdown
 
     def _check_30d_dedup(
         self,
@@ -203,7 +278,6 @@ class TopicEngine:
         combined_text: str,
         recent_topics: list[dict[str, Any]],
     ) -> tuple[str, str]:
-        """30天选题去重：实体或语义高度重合时默认拦截，仅当存在实质性进展时放行。"""
         cand_ents = set(e for e in entity_fingerprint.split(",") if e)
         cand_vec = _tokenize(f"{title} {combined_text[:300]}")
         lower_text = f"{title} {combined_text}".lower()
@@ -223,7 +297,6 @@ class TopicEngine:
             text_sim = _cosine_sim(cand_vec, old_vec)
 
             if ent_jaccard >= 0.5 or (ent_overlap >= 1 and min(len(cand_ents), len(old_ents)) == 1) or text_sim >= 0.45:
-                # 检查是否存在相对旧报道的实质性新进展
                 old_lower = f"{old_title} {old_facts}".lower()
                 new_progress_signals = [
                     kw
@@ -233,7 +306,7 @@ class TopicEngine:
                 if len(new_progress_signals) >= 2:
                     return (
                         "PASS_SUBSTANTIVE_UPDATE",
-                        f"与近30天历史选题《{old_title[:24]}》相关，但检测到实质性新进展信号: {', '.join(new_progress_signals[:3])}",
+                        f"与近30天历史选题《{old_title[:24]}》相关，但检测到实质性新进展: {', '.join(new_progress_signals[:3])}",
                     )
                 return (
                     "DUPLICATE_BLOCKED",
@@ -251,20 +324,27 @@ class TopicEngine:
         now = now_utc or datetime.now(timezone.utc)
         groups = self.cluster_items(items)
         recent_topics = self.db.get_recent_published_topics(days=self.dedup_window_days)
+        feedbacks = self.db.get_editorial_feedback()
 
+        tier_rank = {
+            "primary_official": 0,
+            "open_source_release": 1,
+            "community_real_heat": 2,
+            "cn_signal": 3,
+            "academic": 4,
+        }
         ranked: list[TopicCluster] = []
         for group in groups:
-            # 优先选择一级官方源标题作为簇代表标题
             group_sorted = sorted(
                 group,
-                key=lambda x: (0 if x.source_tier == "primary_official" else 1, -x.weight),
+                key=lambda x: (tier_rank.get(x.source_tier, 5), -x.weight),
             )
             rep_title = group_sorted[0].title
             combined_text = " ".join(f"{it.title} {it.summary}" for it in group_sorted)
             entities = _extract_entities(combined_text)
             entity_fp = ",".join(entities[:6]) if entities else rep_title.lower()[:32]
 
-            score_total, breakdown = self._score_cluster(group_sorted, now)
+            score_total, breakdown = self._score_cluster(group_sorted, now, feedbacks)
             dedup_status, dedup_reason = self._check_30d_dedup(
                 rep_title, entity_fp, combined_text, recent_topics
             )

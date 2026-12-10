@@ -1,86 +1,182 @@
-# 热点信源白名单与分层权重配置
-# 仅采集公开、可追溯、低时政风险的一手科技与AI信源，严禁洗稿转载
+# 热乎的AI早茶 2.0 — 高价值热点信源配置（产品/开源/编程工具/AI硬件/会员权益/成本/真实社区热度）
+# 严格控制学术论文在候选池中的占比 <= 10%，拒绝学术灌水与媒体转载刷分
 collection:
-  lookback_hours: 36
-  max_items_per_source: 25
-  max_total_items: 200
+  lookback_hours: 72
+  cn_lookback_hours: 48
+  max_items_per_source: 15
+  max_total_items: 120
+  max_academic_ratio: 0.10
+  max_academic_items: 6
   request_timeout_sec: 10
   max_retries: 2
-  user_agent: "AI-Zaocha2-Bot/2.0 (+https://github.com/ai-zaocha)"
+  user_agent: "AI-Zaocha2-Bot/2.0 (+https://github.com/leiz11904/ai-zaocha-2)"
 
 sources:
-  # 一级官方一手源（高权重，可作为事实核查主源）
-  - name: "OpenAI News"
-    url: "https://openai.com/news/rss.xml"
-    type: "rss"
-    tier: "primary_official"
-    weight: 1.0
-    lang: "en"
-    license_note: "官方公开新闻RSS，仅作事实引用与来源标注"
-  - name: "Google DeepMind Blog"
-    url: "https://deepmind.google/blog/rss.xml"
-    type: "rss"
-    tier: "primary_official"
-    weight: 1.0
-    lang: "en"
-    license_note: "官方公开技术博客RSS"
+  # 一、AI产品发布、会员权益、硬件与官方一手源
   - name: "Google AI Blog"
     url: "https://blog.google/technology/ai/rss/"
     type: "rss"
     tier: "primary_official"
+    category: "product_release"
     weight: 1.0
+    max_items: 10
     lang: "en"
-    license_note: "官方公开技术博客RSS"
+    license_note: "Google 官方 AI 产品与权益发布博客"
+
+  - name: "Google DeepMind Blog"
+    url: "https://deepmind.google/blog/rss.xml"
+    type: "rss"
+    tier: "primary_official"
+    category: "model_release"
+    weight: 1.0
+    max_items: 8
+    lang: "en"
+    license_note: "DeepMind 官方技术与模型发布博客"
+
+  - name: "OpenAI News"
+    url: "https://openai.com/news/rss.xml"
+    type: "rss"
+    tier: "primary_official"
+    category: "product_release"
+    weight: 1.0
+    max_items: 10
+    lang: "en"
+    license_note: "OpenAI 官方产品、API 与定价公告"
+
+  - name: "NVIDIA Blog"
+    url: "https://blogs.nvidia.com/feed/"
+    type: "rss"
+    tier: "primary_official"
+    category: "ai_hardware"
+    weight: 1.0
+    max_items: 10
+    require_ai_filter: true
+    lang: "en"
+    license_note: "NVIDIA 官方 AI 硬件、GB10/Blackwell 与推理加速博客"
+
   - name: "Hugging Face Blog"
     url: "https://huggingface.co/blog/feed.xml"
     type: "rss"
     tier: "primary_official"
+    category: "open_source_model"
     weight: 0.95
+    max_items: 10
     lang: "en"
-    license_note: "开源社区官方博客RSS"
-  - name: "arXiv cs.AI"
-    url: "https://rss.arxiv.org/rss/cs.AI"
-    type: "rss"
-    tier: "primary_official"
-    weight: 0.85
-    lang: "en"
-    license_note: "公开预印本论文摘要"
-  - name: "arXiv cs.CL"
-    url: "https://rss.arxiv.org/rss/cs.CL"
-    type: "rss"
-    tier: "primary_official"
-    weight: 0.85
-    lang: "en"
-    license_note: "公开预印本论文摘要"
+    license_note: "Hugging Face 开源模型与实测技术博客"
 
-  # 二级海外高热度社区源（验证跨源共振与开发者痛点）
-  - name: "Hacker News AI"
-    url: "https://hnrss.org/newest?q=AI+OR+LLM+OR+Claude+OR+Gemini+OR+OpenAI+OR+DeepSeek&points=80"
-    type: "rss"
-    tier: "community"
-    weight: 0.80
+  # 二、开源热门模型与 AI 编程工具 / 本地推理 Release
+  - name: "Hugging Face Trending Models"
+    url: "https://huggingface.co/api/models?sort=trendingScore&direction=-1&limit=15"
+    type: "hf_trending_api"
+    tier: "open_source_release"
+    category: "open_source_model"
+    weight: 1.0
+    max_items: 12
     lang: "en"
-    license_note: "社区公开讨论线索，须回溯至原始官方链接核验"
-  - name: "GitHub Trending AI"
-    url: "https://mshibanami.github.io/GitHubTrendingRSS/daily/python.xml"
-    type: "rss"
-    tier: "community"
-    weight: 0.80
-    lang: "en"
-    license_note: "GitHub开源项目公开趋势"
+    license_note: "Hugging Face 官方公开 API 热门趋势模型（含真实 likes / downloads / trendingScore）"
 
-  # 三级中文科技信号源（仅提取标题/时间/链接用于国内关注度验证，严禁转载正文）
-  - name: "机器之心"
-    url: "https://www.jiqizhixin.com/rss"
+  - name: "GitHub Claude Code Releases"
+    url: "https://github.com/anthropics/claude-code/releases.atom"
     type: "rss"
-    tier: "cn_signal"
-    weight: 0.70
-    lang: "zh"
-    license_note: "仅作中文关注度信号，禁止照搬正文，必须回溯一手源"
+    tier: "open_source_release"
+    category: "coding_tool"
+    weight: 0.95
+    max_items: 5
+    lang: "en"
+    license_note: "Anthropic Claude Code 官方版本发布"
+
+  - name: "GitHub OpenAI Codex Releases"
+    url: "https://github.com/openai/codex/releases.atom"
+    type: "rss"
+    tier: "open_source_release"
+    category: "coding_tool"
+    weight: 0.95
+    max_items: 5
+    lang: "en"
+    license_note: "OpenAI Codex CLI 官方版本发布"
+
+  - name: "GitHub Ollama Releases"
+    url: "https://github.com/ollama/ollama/releases.atom"
+    type: "rss"
+    tier: "open_source_release"
+    category: "local_inference"
+    weight: 0.95
+    max_items: 5
+    lang: "en"
+    license_note: "Ollama 本地部署工具官方版本发布"
+
+  - name: "GitHub vLLM Releases"
+    url: "https://github.com/vllm-project/vllm/releases.atom"
+    type: "rss"
+    tier: "open_source_release"
+    category: "local_inference"
+    weight: 0.95
+    max_items: 5
+    lang: "en"
+    license_note: "vLLM 推理引擎官方版本发布"
+
+  - name: "GitHub llama.cpp Releases"
+    url: "https://github.com/ggml-org/llama.cpp/releases.atom"
+    type: "rss"
+    tier: "open_source_release"
+    category: "local_inference"
+    weight: 0.90
+    max_items: 5
+    lang: "en"
+    license_note: "llama.cpp 边缘/本地推理官方版本发布"
+
+  # 三、真实社区讨论热度与工程师一线实测（含真实 points / comments，拒绝转载数刷分）
+  - name: "Hacker News AI Real Heat"
+    url: "https://hn.algolia.com/api/v1/search_by_date?tags=story&numericFilters=points>60&hitsPerPage=50"
+    type: "hn_algolia_api"
+    tier: "community_real_heat"
+    category: "community_discussion"
+    weight: 1.0
+    max_items: 18
+    require_ai_filter: true
+    lang: "en"
+    license_note: "Hacker News 真实高赞与高讨论度线索（含真实 points 与 num_comments）"
+
+  - name: "Simon Willison AI Engineering"
+    url: "https://simonwillison.net/atom/everything/"
+    type: "rss"
+    tier: "community_real_heat"
+    category: "hands_on_review"
+    weight: 0.95
+    max_items: 10
+    require_ai_filter: true
+    lang: "en"
+    license_note: "一线 AI 工程师实测、编程 Agent、定价与工具评测"
+
+  # 四、国内 AI 热度信号（仅保留 AI 条目做中文热点线索，禁止照搬正文）
   - name: "量子位"
     url: "https://www.qbitai.com/feed"
     type: "rss"
     tier: "cn_signal"
-    weight: 0.70
+    category: "cn_product_signal"
+    weight: 0.75
+    max_items: 10
     lang: "zh"
-    license_note: "仅作中文关注度信号，禁止照搬正文，必须回溯一手源"
+    license_note: "仅作中文 AI 关注度线索，须回溯一手源核验"
+
+  - name: "36氪 AI"
+    url: "https://36kr.com/feed"
+    type: "rss"
+    tier: "cn_signal"
+    category: "cn_product_signal"
+    weight: 0.70
+    max_items: 8
+    require_ai_filter: true
+    lang: "zh"
+    license_note: "仅作中文 AI 产品与商业动态线索，须回溯一手源核验"
+
+  # 五、学术前沿（严格限流：全局占比 <= 10%，且最多保留 6 条）
+  - name: "arXiv cs.AI"
+    url: "https://rss.arxiv.org/rss/cs.AI"
+    type: "rss"
+    tier: "academic"
+    category: "academic_paper"
+    weight: 0.55
+    max_items: 6
+    lang: "en"
+    license_note: "学术预印本，仅作高价值工程突破补充，严格限流 <=10%"

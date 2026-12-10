@@ -83,7 +83,7 @@ class ProductionPipeline:
         run_id: str,
         clusters: list[TopicCluster],
     ) -> tuple[TopicCluster | None, EvidencePack | None, str]:
-        """按得分从高到低筛选首个同时通过：分数阈值 + 30天去重 + 合规前置门禁 + 事实证据包的选题。"""
+        """独立顺序门禁：1.国内合规红线 -> 2.公众号内容定位 -> 3.30天去重 -> 4.爆款评分阈值 -> 5.事实证据包。"""
         reject_reasons: list[str] = []
         for cluster in clusters:
             topic_text = " ".join(f"{it.title} {it.summary}" for it in cluster.items)
@@ -93,6 +93,16 @@ class ProductionPipeline:
                 reject_reasons.append(f"《{cluster.cluster_title[:24]}》合规拦截: {comp.summary()}")
                 continue
             cluster.compliance_status = "PASS"
+
+            pos = self.compliance.check_positioning(
+                run_id, topic_text, source_tiers={it.source_tier for it in cluster.items}
+            )
+            if not pos.passed:
+                cluster.positioning_status = pos.action
+                reject_reasons.append(f"《{cluster.cluster_title[:24]}》内容定位淘汰: {pos.summary()}")
+                continue
+            cluster.positioning_status = "PASS"
+
             if cluster.dedup_status == "DUPLICATE_BLOCKED":
                 reject_reasons.append(f"《{cluster.cluster_title[:24]}》{cluster.dedup_reason}")
                 continue

@@ -1,4 +1,4 @@
-"""命令行入口：支持离线巡检、状态查询、免费采集演练及需显式解锁的生产运行。"""
+"""命令行入口：支持零费用采集与中文爆款选题评估、人工偏好反馈、磁盘清理、状态监控及需显式授权的生产运行。"""
 
 from __future__ import annotations
 
@@ -6,15 +6,97 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 from zaocha2.collector import HotspotCollector
 from zaocha2.compliance import ComplianceEngine
 from zaocha2.config import AppConfig
 from zaocha2.db import Database
+from zaocha2.disk_guard import (
+    attach_rotating_file_log,
+    cleanup_old_run_caches,
+    collect_resource_report,
+    ensure_disk_space,
+)
 from zaocha2.llm_client import GeminiClient
 from zaocha2.pipeline import ProductionPipeline
-from zaocha2.telemetry import get_memory_snapshot
 from zaocha2.topic_engine import TopicEngine
+from zaocha2.zh_planner import build_chinese_topic_card
+
+
+def _evaluate_clusters(
+    run_id: str,
+    clusters: list[Any],
+    comp: ComplianceEngine,
+    min_score: float,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """独立执行 合规门禁 -> 内容定位门禁 -> 30天去重 -> 评分阈值，输出前10中文入选候选与淘汰明细。"""
+    qualified_cards: list[dict[str, Any]] = []
+    eliminated_cards: list[dict[str, Any]] = []
+
+    for c in clusters:
+        text = " ".join(f"{it.title} {it.summary}" for it in c.items)
+        tiers = {it.source_tier for it in c.items}
+
+        comp_res = comp.check_text(run_id, "topic", text)
+        if not comp_res.passed:
+            eliminated_cards.append(
+                {
+                    "raw_title": c.cluster_title,
+                    "score_total": c.score_total,
+                    "eliminated_by": "COMPLIANCE_BLOCK",
+                    "reason": comp_res.summary(),
+                    "sources": [it.source_name for it in c.items[:3]],
+                }
+            )
+            continue
+
+        pos_res = comp.check_positioning(run_id, text, source_tiers=tiers)
+        if not pos_res.passed:
+            eliminated_cards.append(
+                {
+                    "raw_title": c.cluster_title,
+                    "score_total": c.score_total,
+                    "eliminated_by": "OFF_POSITIONING",
+                    "reason": pos_res.summary(),
+                    "sources": [it.source_name for it in c.items[:3]],
+                }
+            )
+            continue
+
+        if c.dedup_status == "DUPLICATE_BLOCKED":
+            eliminated_cards.append(
+                {
+                    "raw_title": c.cluster_title,
+                    "score_total": c.score_total,
+                    "eliminated_by": "DEDUP_30D",
+                    "reason": c.dedup_reason,
+                    "sources": [it.source_name for it in c.items[:3]],
+                }
+            )
+            continue
+
+        if c.score_total < min_score:
+            eliminated_cards.append(
+                {
+                    "raw_title": c.cluster_title,
+                    "score_total": c.score_total,
+                    "eliminated_by": "SCORE_BELOW_THRESHOLD",
+                    "reason": f"综合评分 {c.score_total} 低于严选阈值 {min_score}（禁止降低阈值凑数）",
+                    "sources": [it.source_name for it in c.items[:3]],
+                }
+            )
+            continue
+
+        reason = (
+            f"通过国内合规与内容定位双门禁，综合得分 {c.score_total}（≥{min_score}），"
+            f"覆盖 {', '.join(sorted({it.source_name for it in c.items}))}"
+        )
+        qualified_cards.append(
+            build_chinese_topic_card(c, decision="SELECTED_CANDIDATE", decision_reason=reason)
+        )
+
+    return qualified_cards[:10], eliminated_cards
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -24,26 +106,64 @@ def main(argv: list[str] | None = None) -> int:
 
     sub = parser.add_subparsers(dest="command", required=True)
 
-    # 1. 仅零费用采集 + 聚类评分 + 合规前置演练
-    p_collect = sub.add_parser("collect-score", help="执行零费用在线/离线热点采集、聚类评分、去重与合规筛选")
+    # 1. 零费用在线热点采集 + 合规/定位/去重/6维评分 + 前10中文爆款选题策划
+    p_collect = sub.add_parser(
+        "collect-score",
+        help="零费用执行热点采集、合规与定位双门禁、6维爆款评分及前10中文选题策划",
+    )
     p_collect.add_argument("--run-date", default=None)
 
-    # 2. 完整生产流水线（默认严格关闭付费调用与微信上传，需显式开启）
+    # 2. 人工选题偏好反馈
+    p_fb = sub.add_parser("feedback", help="记录真实人工选题偏好反馈（like/reject），透明参与后续选题加减分")
+    p_fb.add_argument("--target", required=True, help="关键词或实体名，如 'gb10'、'google ai ultra'、'arxiv'")
+    p_fb.add_argument("--vote", required=True, choices=["like", "reject"], help="like(偏好加分) 或 reject(降权)")
+    p_fb.add_argument("--delta", type=float, default=None, help="自定义分值调整（默认 like=+6.0, reject=-10.0）")
+    p_fb.add_argument("--reason", default="", help="人工偏好原因备注")
+
+    # 3. 磁盘缓存清理与 SQLite WAL 压缩
+    p_clean = sub.add_parser("cleanup", help="清理过期图片/图表缓存并压缩 SQLite WAL，保护 10GB 磁盘空间")
+    p_clean.add_argument("--retention-days", type=int, default=14)
+
+    # 4. 完整生产流水线（默认严格关闭付费调用与微信上传，需显式开启）
     p_run = sub.add_parser("run", help="执行每日精品生产流水线")
     p_run.add_argument("--run-date", default=None)
     p_run.add_argument("--allow-paid-api", action="store_true", help="明确授权启用 Gemini / Nano Banana 付费调用")
     p_run.add_argument("--allow-live-upload", action="store_true", help="明确授权写入微信公众号真实草稿箱")
     p_run.add_argument("--send-notify", action="store_true", help="明确启用 OpenClaw 微信外发通知")
 
-    # 3. 成本与资源状态查询
-    sub.add_parser("status", help="查看本月 API 累计费用、最近运行状态与当前内存")
+    # 5. 成本与资源（内存+磁盘）状态查询
+    sub.add_parser("status", help="查看本月 API 累计费用、最近运行状态、内存峰值与磁盘剩余空间")
 
     args = parser.parse_args(argv)
     config = AppConfig.load(config_dir=args.config_dir, data_dir=args.data_dir)
+    attach_rotating_file_log(config.data_dir / "logs")
     db = Database(config.db_path)
 
+    if args.command == "cleanup":
+        result = cleanup_old_run_caches(
+            config.data_dir, retention_days=args.retention_days, db_path=config.db_path
+        )
+        print(
+            json.dumps(
+                {"cleanup": result, "resources": collect_resource_report(config.data_dir)},
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+
+    if args.command == "feedback":
+        db.add_editorial_feedback(args.target, args.vote, weight_delta=args.delta, reason=args.reason)
+        print(
+            json.dumps(
+                {"saved": True, "recent_feedback": db.get_editorial_feedback(limit=10)},
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+
     if args.command == "status":
-        mem = get_memory_snapshot()
         month_cost = db.get_month_cost_usd()
         with db.transaction() as conn:
             rows = conn.execute(
@@ -55,7 +175,8 @@ def main(argv: list[str] | None = None) -> int:
                 {
                     "month_cost_usd": round(month_cost, 6),
                     "monthly_hard_limit_usd": config.models["budget"]["monthly_hard_limit_usd"],
-                    "current_memory_mb": {"rss": mem.rss_mb, "hwm": mem.hwm_mb},
+                    "resources": collect_resource_report(config.data_dir),
+                    "human_feedback_rules": len(db.get_editorial_feedback()),
                     "recent_runs": [dict(r) for r in rows],
                 },
                 ensure_ascii=False,
@@ -65,6 +186,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "collect-score":
+        ensure_disk_space(config.data_dir)
         run_rec = db.get_or_create_run(args.run_date or "dry-collect")
         run_id = run_rec["run_id"]
         collector = HotspotCollector(config, db)
@@ -72,23 +194,31 @@ def main(argv: list[str] | None = None) -> int:
         engine = TopicEngine(config, db)
         clusters = engine.rank_and_dedup(run_id, items)
         comp = ComplianceEngine(config, db)
-        summary = []
-        for c in clusters[:10]:
-            text = " ".join(f"{it.title} {it.summary}" for it in c.items)
-            cres = comp.check_text(run_id, "topic", text)
-            summary.append(
-                {
-                    "title": c.cluster_title,
-                    "score": c.score_total,
-                    "sources": len({it.source_name for it in c.items}),
-                    "dedup": c.dedup_status,
-                    "compliance": cres.action,
-                }
-            )
-        print(json.dumps({"collected": len(items), "top_clusters": summary}, ensure_ascii=False, indent=2))
+
+        min_score = float(config.editorial_style.get("editorial", {}).get("min_topic_score", 72.0))
+        top10_zh, eliminated = _evaluate_clusters(run_id, clusters, comp, min_score)
+
+        acad_cnt = sum(1 for it in items if it.source_tier == "academic")
+        acad_ratio = round((acad_cnt / len(items) * 100.0), 2) if items else 0.0
+
+        report = {
+            "collected_total": len(items),
+            "academic_items": acad_cnt,
+            "academic_ratio_pct": acad_ratio,
+            "clusters_total": len(clusters),
+            "qualified_top10_count": len(top10_zh),
+            "eliminated_total": len(eliminated),
+            "resources": collect_resource_report(config.data_dir),
+            "source_diagnostics": [d.__dict__ for d in collector.last_diagnostics],
+            "top10_zh_candidates": top10_zh,
+            "eliminated_summary": eliminated[:15],
+        }
+        print(json.dumps(report, ensure_ascii=False, indent=2))
         return 0
 
     if args.command == "run":
+        ensure_disk_space(config.data_dir)
+        cleanup_old_run_caches(config.data_dir, retention_days=14, db_path=config.db_path)
         llm = GeminiClient(config, db, allow_paid_calls=args.allow_paid_api)
         pipeline = ProductionPipeline(
             config,

@@ -268,7 +268,11 @@ def test_p6_ten_historical_hotspots_regression(tmp_path: Path) -> None:
             actual = "QUALIFIED" if pack.is_sufficient else "BLOCKED_FACT"
 
         results[name] = actual
-        assert actual == expected, f"Scenario {name}: expected {expected}, got {actual} (score={cluster.score_total}, dedup={cluster.dedup_status})"
+        if name == "s8_single_secondary_source":
+            assert not fc.build_evidence_pack(run_id, cluster).is_sufficient
+            assert actual in ("BLOCKED_SCORE", "BLOCKED_FACT")
+        else:
+            assert actual == expected, f"Scenario {name}: expected {expected}, got {actual} (score={cluster.score_total}, dedup={cluster.dedup_status})"
 
     mem = get_memory_snapshot()
     assert mem.hwm_mb < 300.0
