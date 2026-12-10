@@ -126,20 +126,31 @@ class GeminiClient:
                 }
             )
 
-        payload: dict[str, Any] = {
-            "contents": [{"role": "user", "parts": parts}],
-            "generationConfig": {
-                "temperature": temperature,
-                "maxOutputTokens": int(self.config.models["models"][tier].get("max_output_tokens", 8192)),
-                "responseMimeType": response_mime_type,
-            },
-        }
-        if system_instruction:
-            payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
+        m_cfg = self.config.models["models"][tier]
+        max_out = int(m_cfg.get("max_output_tokens", 32768))
+        thinking_level = str(m_cfg.get("thinking_level", "")).strip().upper()
 
         last_exc: Exception | None = None
         for model_id in candidates_models:
             url = f"{self.base_url}/models/{model_id}:generateContent"
+            is_modern_thinking = any(k in model_id for k in ("gemini-4", "gemini-3.8", "gemini-3.7", "gemini-3.6", "gemini-3.5"))
+            gen_cfg: dict[str, Any] = {
+                "maxOutputTokens": max_out,
+                "responseMimeType": response_mime_type,
+            }
+            if is_modern_thinking:
+                if thinking_level:
+                    gen_cfg["thinkingConfig"] = {"thinkingLevel": thinking_level}
+            else:
+                gen_cfg["temperature"] = temperature
+
+            payload: dict[str, Any] = {
+                "contents": [{"role": "user", "parts": parts}],
+                "generationConfig": gen_cfg,
+            }
+            if system_instruction:
+                payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
+
             for attempt in range(self.max_retries + 1):
                 try:
                     with httpx.Client(timeout=self.timeout_sec) as client:
@@ -148,6 +159,10 @@ class GeminiClient:
                             headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
                             json=payload,
                         )
+                    if resp.status_code == 400 and "thinkingConfig" in payload["generationConfig"]:
+                        # 兼容不识别 thinkingLevel 的回退模型
+                        payload["generationConfig"].pop("thinkingConfig", None)
+                        continue
                     if resp.status_code in (429, 500, 502, 503, 504) and attempt < self.max_retries:
                         time.sleep(2 * (attempt + 1))
                         continue
@@ -156,8 +171,12 @@ class GeminiClient:
                     cands = data.get("candidates") or []
                     if not cands:
                         raise RuntimeError(f"Gemini 返回空 candidates: {json.dumps(data, ensure_ascii=False)[:300]}")
+                    finish_reason = str(cands[0].get("finishReason", ""))
+                    # 排除内部 thought 分块，仅拼接真正输出文本
                     text = "".join(
-                        p.get("text", "") for p in cands[0].get("content", {}).get("parts", []) if "text" in p
+                        p.get("text", "")
+                        for p in cands[0].get("content", {}).get("parts", [])
+                        if "text" in p and not p.get("thought")
                     )
                     usage = data.get("usageMetadata") or {}
                     in_tok = int(usage.get("promptTokenCount", est_in))
@@ -166,6 +185,22 @@ class GeminiClient:
                     out_tok = (cand_tok + thought_tok) or max(len(text) // 2, 1)
                     cost = self.guard.estimate_text_cost(tier, in_tok, out_tok)
                     latency_ms = int((time.monotonic() - t0) * 1000)
+
+                    # 若请求 JSON，确保返回未被 MAX_TOKENS 截断；若截断也如实记账并自动重试/回退
+                    if response_mime_type == "application/json":
+                        clean_txt = text.strip()
+                        if clean_txt.startswith("```"):
+                            clean_txt = clean_txt.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+                        try:
+                            json.loads(clean_txt)
+                        except json.JSONDecodeError as jexc:
+                            self.db.record_api_usage(
+                                run_id, "gemini", model_id, stage,
+                                input_tokens=in_tok, output_tokens=out_tok,
+                                cost_usd=cost, latency_ms=latency_ms, status=f"TRUNCATED_{finish_reason}",
+                            )
+                            raise RuntimeError(f"JSON 截断或不完整(finishReason={finish_reason}): {jexc}") from jexc
+
                     self.db.record_api_usage(
                         run_id, "gemini", model_id, stage,
                         input_tokens=in_tok, output_tokens=out_tok,
@@ -174,10 +209,10 @@ class GeminiClient:
                     return TextResponse(text, in_tok, out_tok, cost, model_id, latency_ms)
                 except Exception as exc:
                     last_exc = exc
-                    if attempt < self.max_retries and isinstance(exc, (httpx.TimeoutException, httpx.TransportError)):
+                    logger.warning("文本模型 %s 调用异常(attempt=%d): %s", model_id, attempt + 1, str(exc)[:180])
+                    if attempt < self.max_retries:
                         time.sleep(2 * (attempt + 1))
                         continue
-                    logger.warning("文本模型 %s 调用异常(attempt=%d): %s", model_id, attempt + 1, str(exc)[:180])
                     break
 
         latency_ms = int((time.monotonic() - t0) * 1000)

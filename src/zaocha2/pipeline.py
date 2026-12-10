@@ -158,6 +158,7 @@ class ProductionPipeline:
         is_live = offline_items is None
 
         # Stage 1: 采集
+        logger.info("[阶段 1/5] 开始多来源热点采集 (run_id=%s, env=%s)...", run_id, run_env)
         if offline_items is not None:
             items: list[RawItem] = self.collector.ingest_offline_items(run_id, offline_items)
         else:
@@ -166,6 +167,7 @@ class ProductionPipeline:
         self.db.update_run_stage(run_id, "COLLECTED", peak_rss_mb=mem.hwm_mb)
 
         # Stage 2-4: 聚类评分 + 按 run_env 隔离的 30 天去重 + 合规/定位双门禁 + 真实原文事实核查
+        logger.info("[阶段 2/5] 已采集 %d 条线索，正在执行合规/定位审核与一手官方原文核查...", len(items))
         clusters = self.topic_engine.rank_and_dedup(run_id, items, now_utc=now_utc, run_env=run_env)
         selected_cluster, pack, no_topic_reason = self._select_best_qualified_topic(
             run_id, clusters, topic_keyword=topic_keyword, fetch_live_sources=is_live
@@ -197,6 +199,7 @@ class ProductionPipeline:
         )
 
         # Stage 5: 标题竞争(10选1)与主编策划
+        logger.info("[阶段 3/5] 选题锁定《%s》(核验原文 %d 段)，正在执行 10选1 标题竞争与主编策划...", selected_cluster.cluster_title[:48], len(pack.verified_claims))
         brief: EditorialBrief = self.editor.plan(run_id, selected_cluster, pack)
         self.db.update_run_stage(
             run_id, "PLANNED", peak_rss_mb=get_memory_snapshot().hwm_mb,
@@ -204,6 +207,7 @@ class ProductionPipeline:
         )
 
         # Stage 6 (先文字后生图！): 短文创作 + 纯文本硬质检（最多 2 次返工；不合格绝不花钱生图！）
+        logger.info("[阶段 4/5] 主标题选定《%s》，正在创作口语化短文并执行生图前文字质检...", brief.selected_title)
         draft: ArticleDraft | None = None
         text_qa: QAReport | None = None
         feedback = ""

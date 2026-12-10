@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -157,6 +158,9 @@ class VisualProducer:
             full_prompt = f"{self.brand_prefix}\nScene: {raw_prompt}".strip()
 
             aspect = "16:9" if role == "cover" else "4:3"
+            logging.getLogger("zaocha2.visual_gen").info(
+                "[视觉生产 %d/%d] 正在生成 %s (%s)...", idx + 1, len(visual_prompts), slot_id, role
+            )
             resp = self.llm.generate_image(
                 run_id=run_id,
                 stage=f"visual_{role}_{slot_id}",

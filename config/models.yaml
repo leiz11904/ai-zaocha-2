@@ -1,7 +1,7 @@
 # Gemini / Nano Banana 模型ID、官方核实单价表与三级费用硬熔断配置（2026-12 实机核验版）
 budget:
   single_call_limit_usd: 0.35
-  per_article_limit_usd: 1.00          # 本轮授权单篇硬上限 $1.00（正常单篇预估 ~$0.30-$0.38）
+  per_article_limit_usd: 1.00          # 本轮授权单篇硬上限 $1.00（正常单篇预估 ~$0.26-$0.35）
   target_per_article_usd: 0.45
   monthly_target_usd: 13.50
   monthly_warn_usd: 40.00
@@ -11,7 +11,7 @@ budget:
 
 api:
   gemini_base_url: "https://generativelanguage.googleapis.com/v1beta"
-  timeout_sec: 75
+  timeout_sec: 90
   max_retries: 2
 
 models:
@@ -21,15 +21,17 @@ models:
     fallback_model_id: "gemini-2.5-flash-lite"
     input_per_1m_usd: 0.30
     output_per_1m_usd: 2.50
-    max_output_tokens: 4096
+    max_output_tokens: 8192
+    thinking_level: "LOW"
 
-  # 主力主编策划与口语化杂志短文创作（最新 Gemini 4 Hydrogen，含 Thinking token 计费口径）
+  # 主力主编策划与口语化杂志短文创作（Gemini 4 Hydrogen：显式设 thinkingLevel=LOW + 32768 上限，防止高思考耗尽Token截断JSON）
   editorial:
     model_id: "gemini-4-hydrogen"
     fallback_model_id: "gemini-3.8-flash"
     input_per_1m_usd: 1.50
     output_per_1m_usd: 7.50
-    max_output_tokens: 8192
+    max_output_tokens: 32768
+    thinking_level: "LOW"
 
   # Nano Banana 原生杂志插画生成（Nano Banana 2.1 1K 标准价 $0.0336/张，自动回退 gemini-2.5-flash-image）
   image:
