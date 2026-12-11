@@ -219,6 +219,8 @@ def discover_openclaw_wechat_routes(
         for jf in sorted(sub_dir.rglob("*.json"))[:30]:
             if not _looks_like_wechat_identifier(str(jf)):
                 continue
+            if jf.stem.endswith("-im-bot") and jf.stem not in discovered_accounts:
+                discovered_accounts.append(jf.stem)
             jdata = _load_json_or_json5_readonly(jf)
             if isinstance(jdata, dict):
                 for bot_k in ("accountId", "account_id", "ilink_bot_id", "bot_id", "botId"):
@@ -382,7 +384,13 @@ class OpenClawNotifier:
                     cmd.extend(["--account", route["account"]])
                 cmd.extend(["--target", route["target"], "--message", text])
 
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
+                try:
+                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=35, check=False)
+                except subprocess.TimeoutExpired:
+                    err_note = f"route({route['channel']}/{route['account'] or '-'}/{route['source']}) timeout(35s)"
+                    cli_errors.append(err_note)
+                    logger.warning("OpenClaw CLI 发送超时，尝试下一路由: %s", err_note)
+                    continue
                 out_combined = (proc.stdout.strip() or proc.stderr.strip())[:300]
                 if proc.returncode == 0:
                     logger.info(

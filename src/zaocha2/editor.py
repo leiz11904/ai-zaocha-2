@@ -37,6 +37,7 @@ class EditorialBrief:
     takeaway: str
     chart_specs: list[dict[str, Any]]
     visual_prompts: list[dict[str, str]]
+    reused_source_images: list[dict[str, str]] = field(default_factory=list)
     is_special_topic: bool = False
     target_min_chars: int = 500
     target_max_chars: int = 800
@@ -173,21 +174,26 @@ class ChiefEditor:
         themes_cfg = self.config.editorial_style.get("visual_brand", {}).get("article_visual_themes", {})
         theme_keys = ", ".join(themes_cfg.keys()) or "editorial_warm_studio"
 
+        n_src_imgs = len(pack.source_images)
         prompt = (
-            "你是《热乎的AI早茶 2.0》爆款主编，请基于以下经过核查的官方一手证据包输出 JSON 策划方案。\n"
-            "【核心传播与风格要求】：\n"
-            "1. 一次性生成 10 个中文候选标题（覆盖反常识洞察、利益效率直击、数据对比、场景痛点、行业变局 5 类风格）：\n"
-            "   - 必须具备反差感、信息差与明确读者利益，口语化、有钩子，严禁晦涩术语堆砌（绝不写成产品说明书或更新日志）。\n"
-            "   - 每条标题语义完整、16~25 字（硬上限 <=26 字），严禁标题党与极限词。\n"
-            "2. 开头钩子 <=75 字，说人话、直接抛反差或读者切身利益，禁止背景铺垫。\n"
-            "3. 规划 3~4 个短而有力的小标题（每条 <=12 字），共对应 6~8 个自然段，采用“一段文字配一张相关插图”的图文交替节奏。\n"
-            "4. 精品科技杂志视觉策略：\n"
-            f"   - 从 [{theme_keys}] 中选定 1 个最契合本文气质的独立视觉主题填写入 visual_theme。\n"
-            "   - visual_prompts 数组必须包含：1 张封面图（slot_id='cover', role='cover'）+ 6 张与各段落内容紧密呼应的正文创意场景/隐喻插图（slot_id='img_1'..'img_6', role='inline_ai'）。\n"
-            "   - prompt_en 必须是富有故事感、光影与材质细节的英文科技杂志插画描述，**严禁伪造软件 UI 界面截图，严禁要求在画面内渲染长串文字**！\n"
-            "   - chart_specs：仅当证据包中存在真实可横向对比的量化数字（如不同订阅档位月度赠金金额对比）时，输出 1 个 chart_specs（slot_id='chart_1'）；若无真实对比数字，chart_specs 必须为空数组 []，严禁编造数据！\n"
+            "你是《热乎的AI早茶 2.0》资深真人科技主编（文风接近《晚点 LatePost》与资深开发者聊早茶，绝不用 AI 公关腔），请基于核验证据包输出 JSON 策划方案。\n"
+            "【核心传播与严格去 AI 味要求】：\n"
+            "1. 生成 10 个中文候选标题（覆盖反常识洞察、利益效率直击、数据对比、场景痛点、行业变局 5 类风格）：\n"
+            "   - 说人话、有真实信息差和具体利益点，严禁说明书腔与标题党极限词；付费会员权益严禁写成“白嫖/免费用/白用”（用“免加钱用/独立额度”）。\n"
+            "   - 语义完整，视觉长度 15~25 字（硬上限 <=26 字）。\n"
+            "2. 开头钩子 <=75 字：开门见山抛真实痛点或账本反差，严禁宏大背景铺垫。\n"
+            "3. 规划 3~4 个小标题（每条 <=10 字）：\n"
+            "   - **严禁四字成语对偶或逗号对称公关口号**（如严禁写“单开小灶，不扣额度”“四款模型各司其职”“一键直连，隐私有边界”）！\n"
+            "   - 小标题要像真人随口给出的判断或追问，长短不对称（例如：“额度是单独算的”“四个型号别乱选”“企业号先别急”“这笔账到底划算吗”）。\n"
+            "4. 配图复用优先原则（极其重要——有原图绝不浪费 API 生图！）：\n"
+            f"   - 当前证据包 `available_official_images` 中已提取到 {n_src_imgs} 张官方高清原图。\n"
+            "   - **只要 `available_official_images` 中有与内容匹配的官方原图，必须优先在 `reuse_source_images` 中直接选用（注明 image_id、role='inline_official' 或 'cover'，以及简明准确的中文图注 caption）**！\n"
+            "   - `chart_specs`：仅当证据包存在真实可横向对比数字时输出 1 个（slot_id='chart_1'），无真实对比数字则输出 `[]`。\n"
+            "   - `visual_prompts`（调用 Google API 生图）：**仅用于填补『官方原图 + 数据图』不足 1 封面 + 6 正文图的缺口**！如果官方原图已足够覆盖封面与 6 张以上正文图，`visual_prompts` 必须为空数组 `[]`！确需补充的 AI 插图 prompt_en 须为富有光影材质的科技杂志场景插画，严禁伪造软件 UI 截图。\n"
+            f"   - 从 [{theme_keys}] 选 1 个视觉主题填入 visual_theme。\n"
             "5. 输出 JSON 字段：candidate_titles([{title, style}]), angle, visual_theme, opening_hook, "
             "sections([{heading, key_point, image_slot_id}]), takeaway, "
+            "reuse_source_images([{slot_id, role, image_id, caption}]), "
             "chart_specs([{slot_id, chart_type, title, subtitle, labels, values, unit, source_name, source_date}]), "
             "visual_prompts([{slot_id, role, caption, prompt_en}])。\n\n"
             f"核验证据包：\n{pack.to_prompt_json()}"
@@ -205,7 +211,6 @@ class ChiefEditor:
             run_id, data.get("candidate_titles", [])
         )
 
-        # 归一化视觉主题与封面/正文配图数量，确保符合 1 封面 + 6~9 正文图硬标准
         chosen_theme_key = str(data.get("visual_theme", "editorial_warm_studio")).strip()
         theme_prefix = str(
             themes_cfg.get(chosen_theme_key, {}).get("prompt_prefix", "")
@@ -216,41 +221,127 @@ class ChiefEditor:
             if isinstance(c, dict) and c.get("labels") and c.get("values") and len(c["labels"]) == len(c["values"])
         ][:2]
 
-        covers = [vp for vp in raw_vps if str(vp.get("role", "")) == "cover"]
-        inlines = [vp for vp in raw_vps if str(vp.get("role", "")) != "cover"]
-        if not covers and inlines:
-            first = dict(inlines.pop(0))
-            first["role"] = "cover"
-            first["slot_id"] = "cover"
-            covers = [first]
-        elif not covers:
-            covers = [{
-                "slot_id": "cover",
-                "role": "cover",
-                "caption": f"封面：{selected}",
-                "prompt_en": f"Editorial magazine cover metaphor for {pack.topic_title}, warm studio lighting, tactile paper and prism accents",
-            }]
-        cover_item = dict(covers[0])
-        cover_item["role"] = "cover"
-        cover_item["slot_id"] = "cover"
+        # 确定性执行「官方原图优先复用、减少/免除 Google API 生图」策略
+        avail_imgs = list(pack.source_images)
+        avail_by_id = {str(x["image_id"]): x for x in avail_imgs if x.get("image_id")}
+        llm_reused = [
+            r for r in list(data.get("reuse_source_images") or [])
+            if isinstance(r, dict) and str(r.get("image_id") or "") in avail_by_id
+        ]
+        caption_by_id = {
+            str(r["image_id"]): str(r.get("caption") or "").strip()
+            for r in llm_reused
+            if str(r.get("caption") or "").strip()
+        }
 
-        # 控制 inline_ai + charts 总数严格落在 [6, 8]
-        min_ai_needed = max(0, 6 - len(raw_charts))
-        max_ai_allowed = max(1, 8 - len(raw_charts))
-        inlines = inlines[:max_ai_allowed]
-        while len(inlines) < min_ai_needed:
-            idx_fill = len(inlines) + 1
-            inlines.append({
+        reused_cover: dict[str, str] | None = None
+        used_img_ids: set[str] = set()
+
+        # 若主编显式指定某张宽幅官方原图为封面，或可用官方原图 >=2 张且存在宽幅题图，直接用原图做封面（省去封面生图 API）
+        for r in llm_reused:
+            iid = str(r["image_id"])
+            meta_i = avail_by_id[iid]
+            if str(r.get("role")) == "cover" and len(avail_imgs) >= 2 and (meta_i["width"] / max(meta_i["height"], 1)) >= 1.35:
+                reused_cover = {
+                    "slot_id": "cover",
+                    "role": "cover",
+                    "image_id": iid,
+                    "caption": caption_by_id.get(iid) or str(meta_i.get("alt") or selected),
+                }
+                used_img_ids.add(iid)
+                break
+
+        if reused_cover is None and len(avail_imgs) >= 2:
+            hero_cands = [
+                im for im in avail_imgs
+                if (im["width"] / max(im["height"], 1)) >= 1.45
+            ]
+            hero_cands.sort(key=lambda x: (0 if x.get("is_og_hero") else 1, -(x["width"] * x["height"])))
+            if hero_cands:
+                hc = hero_cands[0]
+                iid = str(hc["image_id"])
+                reused_cover = {
+                    "slot_id": "cover",
+                    "role": "cover",
+                    "image_id": iid,
+                    "caption": caption_by_id.get(iid) or str(hc.get("alt") or selected),
+                }
+                used_img_ids.add(iid)
+
+        max_official_inlines = max(1, 8 - len(raw_charts))
+        reused_inlines: list[dict[str, str]] = []
+        # 先按主编挑选顺序纳入官方正文原图，再自动补齐其余可用官方原图，绝不放着现成原图不用去调付费 API
+        ordered_ids = [str(r["image_id"]) for r in llm_reused] + [str(im["image_id"]) for im in avail_imgs]
+        for iid in ordered_ids:
+            if iid in used_img_ids or iid not in avail_by_id:
+                continue
+            if len(reused_inlines) >= max_official_inlines:
+                break
+            used_img_ids.add(iid)
+            meta_i = avail_by_id[iid]
+            cap_zh = (
+                caption_by_id.get(iid)
+                or str(meta_i.get("alt") or "").strip()
+                or f"{meta_i.get('source_name', '官方')}实景配图"
+            )
+            reused_inlines.append(
+                {
+                    "slot_id": f"src_{iid}",
+                    "role": "inline_official",
+                    "image_id": iid,
+                    "caption": cap_zh[:90],
+                }
+            )
+
+        reused_all: list[dict[str, str]] = ([reused_cover] if reused_cover else []) + reused_inlines
+
+        # 仅对官方原图 + 数据图表未能覆盖的槽位保留/补充 Google Nano Banana 生图请求
+        covers_ai = [vp for vp in raw_vps if str(vp.get("role", "")) == "cover"]
+        inlines_ai = [vp for vp in raw_vps if str(vp.get("role", "")) != "cover"]
+
+        need_ai_cover = reused_cover is None
+        cover_ai_list: list[dict[str, Any]] = []
+        if need_ai_cover:
+            if not covers_ai and inlines_ai:
+                first = dict(inlines_ai.pop(0))
+                first["role"] = "cover"
+                first["slot_id"] = "cover"
+                covers_ai = [first]
+            elif not covers_ai:
+                covers_ai = [{
+                    "slot_id": "cover",
+                    "role": "cover",
+                    "caption": f"封面：{selected}",
+                    "prompt_en": f"Editorial magazine cover metaphor for {pack.topic_title}, warm studio lighting, tactile paper and prism accents",
+                }]
+            c_item = dict(covers_ai[0])
+            c_item["role"] = "cover"
+            c_item["slot_id"] = "cover"
+            cover_ai_list = [c_item]
+
+        existing_non_ai_inlines = len(reused_inlines) + len(raw_charts)
+        min_ai_needed = max(0, 6 - existing_non_ai_inlines)
+        if reused_inlines:
+            # 只要已有官方原图，严格只补齐到 6 张正文图的差额，绝不多调一次付费生图 API
+            max_ai_allowed = min_ai_needed
+        else:
+            max_ai_allowed = max(0, 8 - existing_non_ai_inlines)
+
+        inlines_ai = inlines_ai[:max_ai_allowed]
+        while len(inlines_ai) < min_ai_needed:
+            idx_fill = len(inlines_ai) + 1
+            inlines_ai.append({
                 "slot_id": f"img_extra_{idx_fill}",
                 "role": "inline_ai",
-                "caption": "AI生成示意：开发者工作流与工具协同场景",
+                "caption": "AI生成示意：核心工作流与技术机制拆解",
                 "prompt_en": f"Editorial magazine scene illustration #{idx_fill} depicting modern developer workflow for {pack.topic_title}, warm studio light, zero text",
             })
 
         normalized_vps: list[dict[str, str]] = []
-        for idx_v, vp in enumerate([cover_item] + inlines):
-            role = "cover" if idx_v == 0 else "inline_ai"
-            sid = "cover" if idx_v == 0 else str(vp.get("slot_id") or f"img_{idx_v}")
+        for idx_v, vp in enumerate(cover_ai_list + inlines_ai):
+            is_cov = str(vp.get("role")) == "cover"
+            role = "cover" if is_cov else "inline_ai"
+            sid = "cover" if is_cov else str(vp.get("slot_id") or f"img_{idx_v + 1}")
             p_en = str(vp.get("prompt_en") or vp.get("prompt") or "").strip()
             if theme_prefix and theme_prefix[:24].lower() not in p_en.lower():
                 p_en = f"{theme_prefix} Scene: {p_en}"
@@ -271,8 +362,13 @@ class ChiefEditor:
             takeaway=str(data.get("takeaway", "")),
             chart_specs=raw_charts,
             visual_prompts=normalized_vps,
+            reused_source_images=reused_all,
             is_special_topic=is_special,
             target_min_chars=self.normal_min_chars,
             target_max_chars=max_chars,
-            metadata={"visual_theme": chosen_theme_key},
+            metadata={
+                "visual_theme": chosen_theme_key,
+                "reused_official_images_count": len(reused_all),
+                "ai_generated_images_planned": len(normalized_vps),
+            },
         )

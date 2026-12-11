@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
@@ -12,6 +13,11 @@ import httpx
 from bs4 import BeautifulSoup
 
 from zaocha2.db import Database, utc_now_iso
+from zaocha2.source_images import (
+    download_and_validate_source_images,
+    extract_raw_image_candidates_from_soup,
+    is_copyright_safe_image_source,
+)
 from zaocha2.topic_engine import TopicCluster
 
 METRIC_REGEX = re.compile(
@@ -73,6 +79,7 @@ class EvidencePack:
     verified_metrics: list[VerifiedMetric]
     is_sufficient: bool
     reject_reason: str = ""
+    source_images: list[dict[str, Any]] = field(default_factory=list)
 
     def allowed_numbers(self) -> set[str]:
         nums: set[str] = set()
@@ -116,6 +123,18 @@ class EvidencePack:
                     }
                     for m in self.verified_metrics
                 ],
+                "available_official_images": [
+                    {
+                        "image_id": img["image_id"],
+                        "width": img["width"],
+                        "height": img["height"],
+                        "source_name": img["source_name"],
+                        "alt": img.get("alt", ""),
+                        "context": img.get("context", ""),
+                        "is_og_hero": img.get("is_og_hero", False),
+                    }
+                    for img in self.source_images
+                ],
             },
             ensure_ascii=False,
             indent=2,
@@ -139,8 +158,15 @@ class FactChecker:
         self.min_distinct_sources = min_distinct_sources
 
     @classmethod
-    def _fetch_official_page(cls, url: str, max_paragraphs: int = 24) -> tuple[list[str], list[str]]:
-        """抓取一手官方页面 `<article>`/`<main>` 正文段落及正文内引用的官方权益/定价参考链接。"""
+    def _fetch_official_page(
+        cls,
+        url: str,
+        max_paragraphs: int = 24,
+        *,
+        source_name: str = "",
+        extract_images: bool = False,
+    ) -> tuple[list[str], list[str], list[dict[str, Any]]]:
+        """抓取一手官方页面 `<article>`/`<main>` 正文段落、官方参考链接及可复用高清原图候选。"""
         try:
             with httpx.Client(
                 timeout=12.0,
@@ -152,6 +178,13 @@ class FactChecker:
             soup = BeautifulSoup(resp.text, "lxml")
             for tag in soup(["script", "style", "nav", "header", "footer", "aside", "noscript"]):
                 tag.decompose()
+
+            raw_imgs: list[dict[str, Any]] = []
+            if extract_images:
+                raw_imgs = extract_raw_image_candidates_from_soup(
+                    soup, str(resp.url), source_name or urlparse(str(resp.url)).netloc
+                )
+
             root = soup.find("article") or soup.find("main") or soup
 
             related_links: list[str] = []
@@ -185,9 +218,9 @@ class FactChecker:
                 excerpts.append(txt[:460])
                 if len(excerpts) >= max_paragraphs:
                     break
-            return excerpts, related_links[:3]
+            return excerpts, related_links[:3], raw_imgs
         except Exception:
-            return [], []
+            return [], [], []
 
     def build_evidence_pack(
         self,
@@ -195,10 +228,14 @@ class FactChecker:
         cluster: TopicCluster,
         *,
         fetch_live_sources: bool = False,
+        image_cache_dir: Path | None = None,
+        raw_image_candidates: list[dict[str, Any]] | None = None,
+        image_http_fetcher: Any = None,
     ) -> EvidencePack:
         sources: list[dict[str, str]] = []
         verified_claims: list[dict[str, str]] = []
         verified_metrics: list[VerifiedMetric] = []
+        collected_img_cands: list[dict[str, Any]] = list(raw_image_candidates or [])
         seen_urls: set[str] = set()
         seen_source_names: set[str] = set()
         has_primary = False
@@ -253,15 +290,27 @@ class FactChecker:
             base_text = f"{item.title}。{item.summary}".strip()
             _harvest_chunks([base_text[:340]], item.source_name, item.source_url, "rss_or_api_summary")
 
-            if fetch_live_sources and item.source_tier == "primary_official" and fetched_primary_paragraphs < 24:
-                excerpts, rel_links = self._fetch_official_page(item.source_url, max_paragraphs=24)
-                _harvest_chunks(excerpts, item.source_name, item.source_url, "fetched_official_verbatim_excerpt")
-                fetched_primary_paragraphs += len(excerpts)
-                for rl in rel_links:
-                    if rl not in seen_urls and rl not in follow_queue:
-                        follow_queue.append(rl)
+            can_harvest_img = is_copyright_safe_image_source(item.source_tier, item.source_url)
+            if fetch_live_sources and (
+                (item.source_tier == "primary_official" and fetched_primary_paragraphs < 24)
+                or (can_harvest_img and len(collected_img_cands) < 10)
+            ):
+                excerpts, rel_links, page_imgs = self._fetch_official_page(
+                    item.source_url,
+                    max_paragraphs=24,
+                    source_name=item.source_name,
+                    extract_images=can_harvest_img,
+                )
+                if item.source_tier == "primary_official":
+                    _harvest_chunks(excerpts, item.source_name, item.source_url, "fetched_official_verbatim_excerpt")
+                    fetched_primary_paragraphs += len(excerpts)
+                    for rl in rel_links:
+                        if rl not in seen_urls and rl not in follow_queue:
+                            follow_queue.append(rl)
+                for p_img in page_imgs:
+                    collected_img_cands.append(p_img)
 
-        # 自动追踪最多 2 个一手官方关联参考页（例如官方权益/定价/FAQ页），补齐真实对比依据
+        # 自动追踪最多 2 个一手官方关联参考页（例如官方权益/定价/FAQ页），补齐真实对比依据与官方配图
         followed = 0
         idx_q = 0
         while fetch_live_sources and idx_q < len(follow_queue) and followed < 2:
@@ -270,14 +319,19 @@ class FactChecker:
             if ref_url in seen_urls:
                 continue
             seen_urls.add(ref_url)
-            excerpts, deeper_links = self._fetch_official_page(ref_url, max_paragraphs=45)
+            host_label = f"Official Reference ({urlparse(ref_url).netloc})"
+            excerpts, deeper_links, ref_imgs = self._fetch_official_page(
+                ref_url,
+                max_paragraphs=45,
+                source_name=host_label,
+                extract_images=True,
+            )
             for dl in deeper_links:
                 if "benefits" in dl.lower() and dl not in seen_urls and dl not in follow_queue:
                     follow_queue.append(dl)
             if not excerpts:
                 continue
             followed += 1
-            host_label = f"Official Reference ({urlparse(ref_url).netloc})"
             seen_source_names.add(host_label)
             sources.append(
                 {
@@ -289,13 +343,24 @@ class FactChecker:
                     "license_note": "由一手官方公告内链自动追溯的官方参考文档",
                 }
             )
-            # 优先保留含价格/额度/限制的实质段落
             prioritized = sorted(
                 excerpts,
                 key=lambda x: (0 if ("$" in x or "credit" in x.lower() or "ultra" in x.lower()) else 1),
             )[:8]
             _harvest_chunks(prioritized, host_label, ref_url, "fetched_linked_official_doc")
             fetched_primary_paragraphs += len(prioritized)
+            collected_img_cands.extend(ref_imgs)
+
+        validated_source_images: list[dict[str, Any]] = []
+        if collected_img_cands and image_cache_dir is not None and (
+            fetch_live_sources or image_http_fetcher is not None
+        ):
+            validated_source_images = download_and_validate_source_images(
+                collected_img_cands,
+                image_cache_dir,
+                max_images=8,
+                http_fetcher=image_http_fetcher,
+            )
 
         sufficient = has_primary and (
             len(seen_source_names) >= self.min_distinct_sources
@@ -315,6 +380,7 @@ class FactChecker:
             verified_metrics=verified_metrics[:30],
             is_sufficient=sufficient,
             reject_reason=reject_reason,
+            source_images=validated_source_images,
         )
 
         with self.db.transaction() as conn:

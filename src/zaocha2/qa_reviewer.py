@@ -172,8 +172,49 @@ class QualityReviewer:
 
         cliche_hits = [c for c in self.banned_cliches if c in draft.body_markdown]
         if cliche_hits:
-            hard_failures.append(f"正文命中 AI 套话: {', '.join(cliche_hits)}")
+            hard_failures.append(f"正文命中 AI 套话/翻译腔: {', '.join(cliche_hits[:6])}")
             score -= 10.0 * len(cliche_hits)
+
+        # 结构化去 AI 味硬门禁：拦截“不是…而是…”泛滥、工整对偶公关小标题、单句报菜名与括号未闭合
+        struct_cfg = self.config.banned_cliches.get("ai_structural_limits", {})
+        max_not_but = int(struct_cfg.get("max_not_but_patterns", 1))
+        max_sym_headings = int(struct_cfg.get("max_symmetric_comma_headings", 1))
+        max_enum_pauses = int(struct_cfg.get("max_enum_pauses_in_sentence", 4))
+
+        not_but_hits = re.findall(r"不是[^。！？!\?\n]{1,24}而是", draft.body_markdown)
+        if len(not_but_hits) > max_not_but:
+            hard_failures.append(
+                f"AI句式超标：全文出现 {len(not_but_hits)} 处‘不是…而是…’（最多允许 {max_not_but} 处），请直接给结论"
+            )
+            score -= 12.0
+
+        sym_headings: list[str] = []
+        for sec in draft.sections:
+            h_txt = str(sec.get("heading", "")).strip()
+            m_sym = re.match(r"^([^，,、：:？?]{3,6})[，,]([^，,、：:？?]{3,7})$", h_txt)
+            if m_sym and abs(len(m_sym.group(1)) - len(m_sym.group(2))) <= 1:
+                sym_headings.append(h_txt)
+        if len(sym_headings) > max_sym_headings:
+            hard_failures.append(
+                f"小标题出现工整对偶的AI公关腔({len(sym_headings)}处: {', '.join(sym_headings)})，请改为自然长短句判断或追问"
+            )
+            score -= 12.0
+
+        for p_item in [draft.opening] + all_paragraphs + [draft.conclusion]:
+            for sent in _split_sentences(p_item):
+                if sent.count("、") > max_enum_pauses:
+                    hard_failures.append(
+                        f"单句连用 {sent.count('、')} 个顿号报菜名（最多允许 {max_enum_pauses} 个），请只点名 2~3 个代表项并用‘等N款’概括: {sent[:28]}..."
+                    )
+                    score -= 12.0
+                    break
+
+        from zaocha2.proofreader import check_unpaired_cn_brackets
+
+        bracket_errs = check_unpaired_cn_brackets(f"{draft.title}\n{draft.body_markdown}")
+        if bracket_errs:
+            hard_failures.append("标点校对未通过: " + "；".join(bracket_errs))
+            score -= 10.0
 
         unverified_nums = FactChecker.verify_article_numbers(draft.body_markdown, pack)
         if unverified_nums:
@@ -205,6 +246,8 @@ class QualityReviewer:
                 "opening_chars": opening_len,
                 "paragraph_count": len(all_paragraphs),
                 "cliche_hits": len(cliche_hits),
+                "not_but_pattern_count": len(not_but_hits),
+                "symmetric_heading_count": len(sym_headings),
                 "unverified_numbers": len(unverified_nums),
             },
         )

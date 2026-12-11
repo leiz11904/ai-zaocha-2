@@ -19,7 +19,9 @@ from zaocha2.fact_checker import EvidencePack, FactChecker
 from zaocha2.formatter import WeChatFormatter
 from zaocha2.llm_client import GeminiClient
 from zaocha2.notifier import OpenClawNotifier
+from zaocha2.proofreader import ProofreadReport, Proofreader
 from zaocha2.qa_reviewer import QAReport, QualityReviewer
+from zaocha2.source_images import materialize_reused_source_assets
 from zaocha2.telemetry import get_memory_snapshot, release_memory
 from zaocha2.topic_engine import TopicCluster, TopicEngine
 from zaocha2.visual_gen import VisualAsset, VisualProducer
@@ -66,6 +68,7 @@ class ProductionPipeline:
         self.fact_checker = FactChecker(db, min_distinct_sources=2)
         self.editor = ChiefEditor(config, self.compliance, llm)
         self.writer = ArticleWriter(config, llm)
+        self.proofreader = Proofreader(config, self.compliance, llm)
         self.visuals = VisualProducer(config, db, llm)
         self.charts = ChartGenerator(config, db)
         self.formatter = WeChatFormatter(config)
@@ -85,8 +88,11 @@ class ProductionPipeline:
         *,
         topic_keyword: str = "",
         fetch_live_sources: bool = False,
+        image_cache_dir: Path | None = None,
+        raw_image_candidates: list[dict[str, Any]] | None = None,
+        image_http_fetcher: Any = None,
     ) -> tuple[TopicCluster | None, EvidencePack | None, str]:
-        """独立顺序门禁：1.国内合规红线 -> 2.公众号内容定位 -> 3.30天去重 -> 4.爆款评分阈值 -> 5.真实原文事实证据包。"""
+        """独立顺序门禁：1.国内合规红线 -> 2.公众号内容定位 -> 3.30天去重 -> 4.爆款评分阈值 -> 5.真实原文事实证据包(含官方原图抓取)。"""
         ordered = list(clusters)
         if topic_keyword:
             kw = topic_keyword.strip().lower()
@@ -120,7 +126,12 @@ class ProductionPipeline:
                 reject_reasons.append(f"《{cluster.cluster_title[:24]}》得分 {cluster.score_total} < {self.min_topic_score}")
                 continue
             pack = self.fact_checker.build_evidence_pack(
-                run_id, cluster, fetch_live_sources=fetch_live_sources
+                run_id,
+                cluster,
+                fetch_live_sources=fetch_live_sources,
+                image_cache_dir=image_cache_dir,
+                raw_image_candidates=raw_image_candidates,
+                image_http_fetcher=image_http_fetcher,
             )
             if not pack.is_sufficient:
                 reject_reasons.append(f"《{cluster.cluster_title[:24]}》事实核查不足: {pack.reject_reason}")
@@ -136,6 +147,8 @@ class ProductionPipeline:
         now_utc: datetime | None = None,
         topic_keyword: str = "",
         run_env: str = "prod",
+        raw_image_candidates: list[dict[str, Any]] | None = None,
+        image_http_fetcher: Any = None,
     ) -> PipelineOutcome:
         r_date = run_date or datetime.now(CST).strftime("%Y-%m-%d")
         run_rec = self.db.get_or_create_run(r_date)
@@ -161,6 +174,8 @@ class ProductionPipeline:
                 now_utc=now_utc,
                 topic_keyword=topic_keyword,
                 run_env=run_env,
+                raw_image_candidates=raw_image_candidates,
+                image_http_fetcher=image_http_fetcher,
             )
         except Exception as exc:
             mem_err = get_memory_snapshot()
@@ -190,6 +205,8 @@ class ProductionPipeline:
         now_utc: datetime | None,
         topic_keyword: str,
         run_env: str,
+        raw_image_candidates: list[dict[str, Any]] | None = None,
+        image_http_fetcher: Any = None,
     ) -> PipelineOutcome:
         out_dir = self.config.data_dir / "runs" / run_id
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -204,11 +221,17 @@ class ProductionPipeline:
         mem = get_memory_snapshot()
         self.db.update_run_stage(run_id, "COLLECTED", peak_rss_mb=mem.hwm_mb)
 
-        # Stage 2-4: 聚类评分 + 按 run_env 隔离的 30 天去重 + 合规/定位双门禁 + 真实原文事实核查
-        logger.info("[阶段 2/5] 已采集 %d 条线索，正在执行合规/定位审核与一手官方原文核查...", len(items))
+        # Stage 2-4: 聚类评分 + 按 run_env 隔离的 30 天去重 + 合规/定位双门禁 + 一手原文事实核查与官方原图抓取
+        logger.info("[阶段 2/5] 已采集 %d 条线索，正在执行合规/定位审核、一手官方原文核查与原图提取...", len(items))
         clusters = self.topic_engine.rank_and_dedup(run_id, items, now_utc=now_utc, run_env=run_env)
         selected_cluster, pack, no_topic_reason = self._select_best_qualified_topic(
-            run_id, clusters, topic_keyword=topic_keyword, fetch_live_sources=is_live
+            run_id,
+            clusters,
+            topic_keyword=topic_keyword,
+            fetch_live_sources=is_live,
+            image_cache_dir=out_dir / "source_images_raw",
+            raw_image_candidates=raw_image_candidates,
+            image_http_fetcher=image_http_fetcher,
         )
         mem = release_memory()
         if not selected_cluster or not pack:
@@ -236,18 +259,24 @@ class ProductionPipeline:
             run_id, "FACT_CHECKED", selected_topic_id=selected_cluster.cluster_id, peak_rss_mb=mem.hwm_mb
         )
 
-        # Stage 5: 标题竞争(10选1)与主编策划
-        logger.info("[阶段 3/5] 选题锁定《%s》(核验原文 %d 段)，正在执行 10选1 标题竞争与主编策划...", selected_cluster.cluster_title[:48], len(pack.verified_claims))
+        # Stage 5: 标题竞争(10选1)与主编策划（优先复用官方原图，有原图绝不多调生图 API）
+        logger.info(
+            "[阶段 3/5] 选题锁定《%s》(核验原文 %d 段，可用官方原图 %d 张)，正在执行 10选1 标题竞争与主编策划...",
+            selected_cluster.cluster_title[:48],
+            len(pack.verified_claims),
+            len(pack.source_images),
+        )
         brief: EditorialBrief = self.editor.plan(run_id, selected_cluster, pack)
         self.db.update_run_stage(
             run_id, "PLANNED", peak_rss_mb=get_memory_snapshot().hwm_mb,
             checkpoint_update={"selected_title": brief.selected_title},
         )
 
-        # Stage 6 (先文字后生图！): 短文创作 + 纯文本硬质检（最多 2 次返工；不合格绝不花钱生图！）
-        logger.info("[阶段 4/5] 主标题选定《%s》，正在创作口语化短文并执行生图前文字质检...", brief.selected_title)
+        # Stage 6 (先文字后生图！): 短文创作 + 独立错别字/事实/去AI味审校 + 纯文本硬质检
+        logger.info("[阶段 4/5] 主标题选定《%s》，正在创作真人质感短文并执行错别字/事实/去AI味审校...", brief.selected_title)
         draft: ArticleDraft | None = None
         text_qa: QAReport | None = None
+        proof_report = ProofreadReport()
         feedback = ""
 
         from zaocha2.publish_existing import revise_paid_perk_article
@@ -263,6 +292,24 @@ class ProductionPipeline:
             )
             brief.selected_title = draft.title
             brief.backup_titles = rev.revised_backup_titles
+
+            # 独立错别字校对 + 事实口径交叉核查 + 深度去 AI 味润色
+            draft, proof_report = self.proofreader.verify_and_humanize(
+                run_id,
+                draft,
+                pack,
+                run_date=r_date,
+                is_special_topic=brief.is_special_topic,
+            )
+            rev_after = revise_paid_perk_article(
+                run_id,
+                draft,
+                backup_titles=brief.backup_titles,
+                compliance=self.compliance,
+            )
+            brief.selected_title = draft.title
+            brief.backup_titles = rev_after.revised_backup_titles
+
             text_qa = self.qa.review_text_only(
                 run_id, draft, pack, is_special_topic=brief.is_special_topic
             )
@@ -288,6 +335,7 @@ class ProductionPipeline:
                                 "hard_failures": text_qa.hard_failures,
                                 "warnings": text_qa.warnings,
                                 "metrics": text_qa.metrics,
+                                "proofread": proof_report.__dict__,
                             },
                             ensure_ascii=False,
                         ),
@@ -324,16 +372,31 @@ class ProductionPipeline:
 
         self.db.update_run_stage(run_id, "DRAFTED", peak_rss_mb=mem.hwm_mb)
 
-        # Stage 7-8 (仅在文字质检合格后执行！): 真实 Nano Banana 视觉生产 + 真实数据图表（无真实数据则不强造）
-        ai_assets: list[VisualAsset] = self.visuals.generate_assets(
-            run_id, out_dir / "images", brief.visual_prompts
+        # Stage 7-8 (优先直接复用对应官方原图，仅对剩余缺口调用 Nano Banana + 真实数据图表)
+        official_assets: list[VisualAsset] = materialize_reused_source_assets(
+            run_id,
+            self.db,
+            out_dir / "images",
+            brief.reused_source_images,
+            pack.source_images,
+            cover_width=self.visuals.cover_w,
+            cover_height=self.visuals.cover_h,
+        )
+        ai_assets: list[VisualAsset] = (
+            self.visuals.generate_assets(run_id, out_dir / "images", brief.visual_prompts)
+            if brief.visual_prompts
+            else []
         )
         chart_assets: list[VisualAsset] = (
             self.charts.render_charts(run_id, out_dir / "charts", brief.chart_specs)
             if brief.chart_specs
             else []
         )
-        all_assets = ai_assets + chart_assets
+        combined_raw = official_assets + ai_assets + chart_assets
+        all_assets = (
+            [a for a in combined_raw if a.asset_role == "cover"]
+            + [a for a in combined_raw if a.asset_role != "cover"]
+        )
         self.db.update_run_stage(run_id, "VISUALS_READY", peak_rss_mb=get_memory_snapshot().hwm_mb)
 
         # Stage 9-10: 严格图文交替排版 + 完整图文终审（格式合规分 + 独立编辑质量提示）
@@ -361,7 +424,7 @@ class ProductionPipeline:
                 notification_text=msg, reason=reason,
             )
 
-        # 保存自包含高清手机端预览 HTML + 高清手机端长截图 PNG + 完整多页 PDF + 9项交付报告包
+        # 保存自包含高清手机端预览 HTML + 高清手机端长截图 PNG + 完整多页 PDF + 交付报告包
         import resource
         from zaocha2.disk_guard import collect_resource_report
 
@@ -405,6 +468,9 @@ class ProductionPipeline:
                 for c in brief.all_candidates
             ],
             "visual_theme": brief.metadata.get("visual_theme", ""),
+            "reused_official_images_count": len(official_assets),
+            "ai_generated_images_count": len(ai_assets),
+            "proofread_report": proof_report.__dict__,
             "format_compliance_score": qa_report.format_compliance_score,
             "editorial_quality_review": qa_report.editorial_quality_review,
             "qa_metrics": qa_report.metrics,
