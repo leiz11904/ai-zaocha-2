@@ -33,6 +33,15 @@ models:
     max_output_tokens: 32768
     thinking_level: "LOW"
 
+  # 独立终审校对、事实交叉核查与深度去 AI 味改写（采用独立于主笔模型的 gemini-3.8-flash 交叉把关）
+  verification:
+    model_id: "gemini-3.8-flash"
+    fallback_model_id: "gemini-3.5-flash"
+    input_per_1m_usd: 0.30
+    output_per_1m_usd: 2.50
+    max_output_tokens: 16384
+    thinking_level: "LOW"
+
   # Nano Banana 原生杂志插画生成（Nano Banana 2.1 1K 标准价 $0.0336/张，自动回退 gemini-2.5-flash-image）
   image:
     model_id: "gemini-nano-banana-2.1"
