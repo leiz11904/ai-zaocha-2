@@ -222,6 +222,83 @@ class FactChecker:
         except Exception:
             return [], [], []
 
+    @classmethod
+    def _fetch_hf_raw_readme(cls, hf_repo: str, source_name: str) -> tuple[list[str], list[dict[str, Any]]]:
+        """直接拉取 Hugging Face 官方模型仓库 raw README.md，提取一手架构/评测段落与仓库内置高清图表直链。"""
+        raw_url = f"https://huggingface.co/{hf_repo}/raw/main/README.md"
+        resolve_base = f"https://huggingface.co/{hf_repo}/resolve/main/"
+        page_url = f"https://huggingface.co/{hf_repo}"
+        try:
+            with httpx.Client(
+                timeout=12.0,
+                follow_redirects=True,
+                headers={"User-Agent": "AI-Zaocha2-Bot/2.0"},
+            ) as client:
+                resp = client.get(raw_url)
+                resp.raise_for_status()
+            md = resp.text
+            # 剥离 YAML frontmatter
+            if md.startswith("---"):
+                end_fm = md.find("\n---", 3)
+                if end_fm != -1:
+                    md = md[end_fm + 4 :]
+
+            imgs: list[dict[str, Any]] = []
+            seen_u: set[str] = set()
+            for alt, link in re.findall(r"!\[([^\]]*)\]\(([^)\s]+)\)", md):
+                u = link.strip()
+                if u.lower().endswith((".svg", ".gif", ".ico")) or "shields.io" in u.lower() or "badge" in u.lower():
+                    continue
+                full_u = u if u.startswith(("http://", "https://")) else urljoin(resolve_base, u.lstrip("./"))
+                if full_u not in seen_u:
+                    seen_u.add(full_u)
+                    imgs.append(
+                        {
+                            "image_url": full_u,
+                            "source_url": page_url,
+                            "source_name": source_name,
+                            "alt": alt.strip()[:140],
+                            "context": hf_repo,
+                            "is_og_hero": False,
+                        }
+                    )
+            for src_attr in re.findall(r'<img\b[^>]*?\bsrc=["\']([^"\']+)["\']', md, re.IGNORECASE):
+                u = src_attr.strip()
+                if u.lower().endswith((".svg", ".gif", ".ico")) or "shields.io" in u.lower() or "badge" in u.lower():
+                    continue
+                full_u = u if u.startswith(("http://", "https://")) else urljoin(resolve_base, u.lstrip("./"))
+                if full_u not in seen_u:
+                    seen_u.add(full_u)
+                    imgs.append(
+                        {
+                            "image_url": full_u,
+                            "source_url": page_url,
+                            "source_name": source_name,
+                            "alt": hf_repo,
+                            "context": hf_repo,
+                            "is_og_hero": False,
+                        }
+                    )
+
+            excerpts: list[str] = []
+            in_code = False
+            for line in md.splitlines():
+                s = line.strip()
+                if s.startswith("```"):
+                    in_code = not in_code
+                    continue
+                if in_code or not s or s.startswith(("#", "![", "<img", "<div", "</div", "<p align", "|---")):
+                    continue
+                clean_ln = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
+                clean_ln = " ".join(re.sub(r"[*_`>]", "", clean_ln).split())
+                if len(clean_ln) >= 38 and clean_ln not in excerpts:
+                    excerpts.append(clean_ln[:460])
+                if len(excerpts) >= 20:
+                    break
+            return excerpts, imgs[:8]
+        except Exception:
+            return [], []
+
     def build_evidence_pack(
         self,
         run_id: str,
@@ -270,11 +347,12 @@ class FactChecker:
                     )
 
         follow_queue: list[str] = []
+        primary_tiers = {"primary_official", "open_source_release"}
         for item in cluster.items:
             if item.source_url not in seen_urls:
                 seen_urls.add(item.source_url)
                 seen_source_names.add(item.source_name)
-                if item.source_tier == "primary_official":
+                if item.source_tier in primary_tiers:
                     has_primary = True
                 sources.append(
                     {
@@ -292,7 +370,7 @@ class FactChecker:
 
             can_harvest_img = is_copyright_safe_image_source(item.source_tier, item.source_url)
             if fetch_live_sources and (
-                (item.source_tier == "primary_official" and fetched_primary_paragraphs < 24)
+                (item.source_tier in primary_tiers and fetched_primary_paragraphs < 24)
                 or (can_harvest_img and len(collected_img_cands) < 10)
             ):
                 excerpts, rel_links, page_imgs = self._fetch_official_page(
@@ -301,7 +379,15 @@ class FactChecker:
                     source_name=item.source_name,
                     extract_images=can_harvest_img,
                 )
-                if item.source_tier == "primary_official":
+                # 对 Hugging Face 官方模型主页，若 HTML SSR 摘要较少，直接拉取仓库 raw README.md 提取一手技术指标与原图
+                m_hf = re.match(r"^https?://huggingface\.co/([^/]+/[^/?#]+)$", item.source_url.strip())
+                if m_hf and len(excerpts) < 4 and not m_hf.group(1).lower().startswith(("blog/", "spaces/", "datasets/")):
+                    hf_repo = m_hf.group(1)
+                    md_excerpts, md_imgs = self._fetch_hf_raw_readme(hf_repo, item.source_name)
+                    excerpts = excerpts + [e for e in md_excerpts if e not in excerpts]
+                    page_imgs = md_imgs + page_imgs
+
+                if item.source_tier in primary_tiers:
                     _harvest_chunks(excerpts, item.source_name, item.source_url, "fetched_official_verbatim_excerpt")
                     fetched_primary_paragraphs += len(excerpts)
                     for rl in rel_links:
@@ -364,13 +450,13 @@ class FactChecker:
 
         sufficient = has_primary and (
             len(seen_source_names) >= self.min_distinct_sources
-            or (fetch_live_sources and fetched_primary_paragraphs >= 4)
+            or (fetch_live_sources and fetched_primary_paragraphs >= 3)
         )
         reject_reason = ""
         if not has_primary:
-            reject_reason = "缺少一手官方信源（primary_official），拒绝基于二手搬运写作"
+            reject_reason = "缺少一手官方或官方开源发布信源，拒绝基于二手搬运写作"
         elif not sufficient:
-            reject_reason = f"独立信源仅 {len(seen_source_names)} 个且未抓取到足够一手官方原文段落"
+            reject_reason = f"独立信源仅 {len(seen_source_names)} 个且未抓取到足够一手官方原文段落({fetched_primary_paragraphs}段)"
 
         pack = EvidencePack(
             topic_id=cluster.cluster_id or 0,

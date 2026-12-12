@@ -385,9 +385,9 @@ class OpenClawNotifier:
                 cmd.extend(["--target", route["target"], "--message", text])
 
                 try:
-                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=35, check=False)
+                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=90, check=False)
                 except subprocess.TimeoutExpired:
-                    err_note = f"route({route['channel']}/{route['account'] or '-'}/{route['source']}) timeout(35s)"
+                    err_note = f"route({route['channel']}/{route['account'] or '-'}/{route['source']}) timeout(90s)"
                     cli_errors.append(err_note)
                     logger.warning("OpenClaw CLI 发送超时，尝试下一路由: %s", err_note)
                     continue

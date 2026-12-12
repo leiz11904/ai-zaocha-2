@@ -372,3 +372,117 @@ def test_source_images_reused_directly_with_zero_google_image_api_calls(tmp_path
     ]
     _, audit = pub.audit_and_prepare_assets(outcome.run_id, reconstructed)
     assert audit["passed"] is True
+
+
+def test_dec12_root_causes_open_source_release_hf_isolation_and_unicode_hyphen(tmp_path: Path) -> None:
+    """
+    回归验证 2026-12-12 08:00 未生成的三大根因修复：
+    1. open_source_release（GitHub 官方 Release / Hugging Face 官方模型卡）作为一手发布源通过 FactChecker；
+    2. 不同 Hugging Face <org>/<model> 仓库严禁因模板词合并成一个大杂烩簇；
+    3. Unicode 不换行连字符 U+2011（如 Introducing GPT‑6.3 Astra）规范化后与 Codex Release 合并并跨过 72 分门槛。
+    """
+    from zaocha2.collector import RawItem
+    from zaocha2.fact_checker import FactChecker
+    from zaocha2.topic_engine import TopicEngine
+
+    cfg = AppConfig.load(data_dir=tmp_path)
+    db = Database(cfg.db_path)
+    engine = TopicEngine(cfg, db)
+    checker = FactChecker(db)
+    now = datetime(2026, 12, 12, 0, 0, tzinfo=timezone.utc)
+
+    items = [
+        RawItem(
+            source_name="Hugging Face Trending Models",
+            source_tier="open_source_release",
+            source_url="https://huggingface.co/Qwen/Qwen4-35B-A3B",
+            title="Qwen/Qwen4-35B-A3B — Hugging Face Trending Open Model",
+            summary="Hugging Face Trending Open Model; pipeline=image-text-to-text; likes=512; downloads=48000; trendingScore=320",
+            published_at=(now - timedelta(hours=4)).isoformat(),
+            fetched_at=now.isoformat(),
+            content_hash="h1",
+            category="open_source_model",
+            engagement={"hf_trending_score": 320.0, "hf_likes": 512, "hf_downloads": 48000},
+        ),
+        RawItem(
+            source_name="Hugging Face Trending Models",
+            source_tier="open_source_release",
+            source_url="https://huggingface.co/baidu/Unlimited-SVG",
+            title="baidu/Unlimited-SVG — Hugging Face Trending Open Model",
+            summary="Hugging Face Trending Open Model; pipeline=image-text-to-text; likes=210; downloads=15000; trendingScore=180",
+            published_at=(now - timedelta(hours=5)).isoformat(),
+            fetched_at=now.isoformat(),
+            content_hash="h2",
+            category="open_source_model",
+            engagement={"hf_trending_score": 180.0, "hf_likes": 210, "hf_downloads": 15000},
+        ),
+        RawItem(
+            source_name="OpenAI Official News",
+            source_tier="primary_official",
+            source_url="https://openai.com/index/introducing-gpt-6-3-astra",
+            title="Introducing GPT\u20116.3 Astra",
+            summary="GPT\u20116.3 Astra brings frontier coding, computer use, and cyber reasoning into one unified model.",
+            published_at=(now - timedelta(hours=3)).isoformat(),
+            fetched_at=now.isoformat(),
+            content_hash="h3",
+            category="product_release",
+        ),
+        RawItem(
+            source_name="GitHub Release: openai/codex",
+            source_tier="open_source_release",
+            source_url="https://github.com/openai/codex/releases/tag/rust-v0.177.3",
+            title="OpenAI Codex Release: rust-v0.177.3",
+            summary="Adds native default support for GPT-6.3 Astra coding agent workflows, tool sandboxing, and reduced token cost.",
+            published_at=(now - timedelta(hours=2)).isoformat(),
+            fetched_at=now.isoformat(),
+            content_hash="h4",
+            category="coding_tool",
+            engagement={"github_release": True},
+        ),
+    ]
+
+    run_id = db.get_or_create_run("2026-12-12-reg-test")["run_id"]
+    clusters = engine.rank_and_dedup(run_id, items, now_utc=now, run_env="test")
+
+    # 1. Qwen/Qwen4-35B-A3B 与 baidu/Unlimited-SVG 必须严格拆分为两个独立簇
+    hf_clusters = [
+        c for c in clusters
+        if any("huggingface.co" in it.source_url for it in c.items)
+    ]
+    assert len(hf_clusters) == 2
+
+    # 2. Introducing GPT‑6.3 Astra (U+2011) 与 Codex GPT-6.3 Astra (ASCII '-') 必须合并且得分 >= 72.0
+    gpt_clusters = [
+        c for c in clusters
+        if any("gpt" in it.title.lower() or "codex" in it.title.lower() for it in c.items)
+    ]
+    assert len(gpt_clusters) == 1
+    assert len(gpt_clusters[0].items) == 2
+    assert gpt_clusters[0].score_total >= 72.0
+
+    # 3. open_source_release 单独成簇时 FactChecker 也必须认定具备一手官方发布源 (has_primary=True) 并拉取模型卡原文通过核查
+    qwen_cluster = next(c for c in hf_clusters if "Qwen4" in c.cluster_title)
+    orig_page_fetch = FactChecker._fetch_official_page
+    orig_hf_fetch = FactChecker._fetch_hf_raw_readme
+    try:
+        FactChecker._fetch_official_page = classmethod(
+            lambda _cls, *_a, **_kw: ([], [], [])
+        )
+        FactChecker._fetch_hf_raw_readme = classmethod(
+            lambda _cls, _repo, _src="": (
+                [
+                    "Qwen4-35B-A3B is a native multimodal MoE open-weight model activating only 3B parameters per token.",
+                    "Supports 256K context window and runs smoothly on a single 24GB consumer GPU via 4-bit quantization.",
+                    "Achieves 84.1% on LiveCodeBench and 79.6% on MMMU-Pro while cutting local inference memory by 60%.",
+                ],
+                [],
+            )
+        )
+        pack = checker.build_evidence_pack(run_id, qwen_cluster, fetch_live_sources=True)
+    finally:
+        FactChecker._fetch_official_page = orig_page_fetch
+        FactChecker._fetch_hf_raw_readme = orig_hf_fetch
+
+    assert pack.is_sufficient is True
+    assert pack.reject_reason == ""
+

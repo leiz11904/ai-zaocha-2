@@ -71,16 +71,16 @@ class SourceDiagnostic:
 
 
 def _strip_html(raw: str, max_len: int = 800) -> str:
-    """安全清洗 HTML 摘要，对纯文本/URL 跳过 BeautifulSoup，彻底消除 MarkupResemblesLocatorWarning。"""
+    """安全清洗 HTML 摘要并统一 Unicode 连字符（如 GPT‑6.3 -> GPT-6.3），对纯文本跳过 BeautifulSoup。"""
     if not raw:
         return ""
-    s = str(raw).strip()
+    s = re.sub(r"[\u2010-\u2015\u2212]", "-", str(raw).strip())
     if "<" not in s and ">" not in s:
         cleaned = html.unescape(s)
         return " ".join(cleaned.split())[:max_len]
     soup = BeautifulSoup(s, "lxml")
     text = " ".join(soup.get_text(" ", strip=True).split())
-    return text[:max_len]
+    return re.sub(r"[\u2010-\u2015\u2212]", "-", text)[:max_len]
 
 
 def _parse_iso_or_rfc(raw: Any) -> datetime | None:
@@ -127,7 +127,7 @@ class HotspotCollector:
         self.max_total_items = int(coll.get("max_total_items", 140))
         self.max_academic_ratio = float(coll.get("max_academic_ratio", 0.10))
         self.max_academic_items = int(coll.get("max_academic_items", 6))
-        self.timeout_sec = float(coll.get("request_timeout_sec", 10))
+        self.timeout_sec = max(float(coll.get("request_timeout_sec", 15)), 15.0)
         self.max_retries = min(int(coll.get("max_retries", 2)), 2)
         self.user_agent = str(coll.get("user_agent", "AI-Zaocha2-Bot/2.0"))
         self.last_diagnostics: list[SourceDiagnostic] = []

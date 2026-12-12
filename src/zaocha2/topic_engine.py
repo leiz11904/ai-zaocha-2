@@ -77,8 +77,27 @@ class TopicCluster:
             self.topic_hash = hashlib.sha256(base.encode("utf-8")).hexdigest()[:24]
 
 
+BOILERPLATE_STOPWORDS = {
+    "hugging", "face", "trending", "open", "model", "weights", "trendingscore",
+    "likes", "downloads", "tags", "transformers", "safetensors", "official",
+    "release", "text-generation", "image-text-to-text",
+}
+
+FLAGSHIP_LAUNCH_PATTERN = re.compile(
+    r"\b(introducing\s+(?:gpt|claude|gemini|o\d|sora|veo|codex|deepseek|qwen)|"
+    r"gpt-[567](?:\.\d+)?|claude[\s\-]?(?:4|4\.5|5|5\.5|opus|sonnet|duet)|"
+    r"gemini[\s\-]?[345](?:\.\d+)?|deepseek[\s\-]?(?:v3|v4|r2|r3)|"
+    r"qwen[\s\-]?[34](?:\.\d+)?|kimi[\s\-]?k\d|minimax|step-[23])\b",
+    re.IGNORECASE,
+)
+
+
+def _norm_hyphens(text: str) -> str:
+    return re.sub(r"[\u2010-\u2015\u2212]", "-", text)
+
+
 def _extract_entities(text: str) -> list[str]:
-    matches = ENTITY_PATTERN.findall(text)
+    matches = ENTITY_PATTERN.findall(_norm_hyphens(text))
     entities: set[str] = set()
     for m in matches:
         token = (m[0] or m[1]).strip().lower()
@@ -88,9 +107,21 @@ def _extract_entities(text: str) -> list[str]:
     return sorted(entities)
 
 
+def _hf_repo_model_stem(url: str) -> str:
+    m = re.match(r"^https?://huggingface\.co/([^/]+)/([^/?#]+)$", url.strip(), re.IGNORECASE)
+    if not m or m.group(1).lower() in ("blog", "spaces", "datasets", "docs", "papers"):
+        return ""
+    # 取主模型家族词根，如 Qwen4-35B-A3B-Strata -> qwen4-35b
+    parts = _norm_hyphens(m.group(2).lower()).split("-")
+    return "-".join(parts[:2]) if len(parts) >= 2 else parts[0]
+
+
 def _tokenize(text: str) -> Counter[str]:
-    text_l = text.lower()
-    en_words = re.findall(r"[a-z0-9][a-z0-9\-\.]{1,}", text_l)
+    text_l = _norm_hyphens(text.lower())
+    en_words = [
+        w for w in re.findall(r"[a-z0-9][a-z0-9\-\.]{1,}", text_l)
+        if w not in BOILERPLATE_STOPWORDS
+    ]
     zh_chars = re.findall(r"[\u4e00-\u9fff]", text_l)
     zh_bigrams = [zh_chars[i] + zh_chars[i + 1] for i in range(len(zh_chars) - 1)]
     return Counter(en_words + zh_bigrams)
@@ -119,25 +150,37 @@ class TopicEngine:
         self.dedup_window_days = int(ed.get("dedup_window_days", 30))
 
     def cluster_items(self, items: list[RawItem], sim_threshold: float = 0.42) -> list[list[RawItem]]:
-        """防雪球聚类：仅与簇种子条目比对相似度，避免仅共享泛实体(OpenAI/AI)导致跨事件乱合并。"""
+        """防雪球聚类：隔离不同 Hugging Face 模型仓库，同时允许共享带版本号核心模型实体（如 gpt-6.3）的官方发布与工具更新合并。"""
         clusters: list[list[RawItem]] = []
         seed_vecs: list[Counter[str]] = []
         seed_ents: list[set[str]] = []
+        seed_hf_stems: list[str] = []
 
         for item in items:
-            text = f"{item.title} {item.summary}"
+            text = _norm_hyphens(f"{item.title} {item.summary}")
             vec = _tokenize(text)
             ents = set(_extract_entities(text))
+            hf_stem = _hf_repo_model_stem(item.source_url)
 
             best_idx = -1
             best_score = 0.0
             for idx, s_vec in enumerate(seed_vecs):
-                sim = _cosine_sim(vec, s_vec)
-                ent_overlap = len(ents & seed_ents[idx])
-                # 必须有真实文本相似度支撑；仅单实体重合绝不强行合并
-                if sim < 0.22:
+                # 严禁将两个毫无关系的 Hugging Face 模型仓库仅因模板词合并到同一簇
+                if hf_stem and seed_hf_stems[idx] and hf_stem != seed_hf_stems[idx]:
                     continue
-                combined = sim + (0.18 if ent_overlap >= 2 else (0.06 if ent_overlap == 1 else 0.0))
+                sim = _cosine_sim(vec, s_vec)
+                shared_ents = ents & seed_ents[idx]
+                ent_overlap = len(shared_ents)
+                has_versioned_model_ent = any(bool(re.search(r"\d", e)) for e in shared_ents)
+
+                if sim < 0.22 and not (has_versioned_model_ent and sim >= 0.12):
+                    continue
+                bonus = (
+                    0.26
+                    if has_versioned_model_ent
+                    else (0.18 if ent_overlap >= 2 else (0.06 if ent_overlap == 1 else 0.0))
+                )
+                combined = sim + bonus
                 if combined > best_score:
                     best_score = combined
                     best_idx = idx
@@ -148,6 +191,7 @@ class TopicEngine:
                 clusters.append([item])
                 seed_vecs.append(vec)
                 seed_ents.append(ents)
+                seed_hf_stems.append(hf_stem)
 
         return clusters
 
@@ -174,22 +218,30 @@ class TopicEngine:
         now_utc: datetime,
         feedbacks: list[dict[str, Any]],
     ) -> tuple[float, dict[str, float]]:
-        combined_text = " ".join(f"{it.title} {it.summary}" for it in group)
+        combined_text = _norm_hyphens(" ".join(f"{it.title} {it.summary}" for it in group))
         lower_text = combined_text.lower()
         tiers = {it.source_tier for it in group}
         categories = {it.category for it in group}
+        is_flagship_launch = bool(
+            (tiers & {"primary_official", "open_source_release"})
+            and FLAGSHIP_LAUNCH_PATTERN.search(combined_text)
+        )
 
         # 1. 产品/工程实测与工具落地价值 (25分)
         prod_hits = sum(1 for kw in PRODUCT_PRACTICAL_SIGNALS if kw in lower_text)
+        if is_flagship_launch:
+            prod_hits += 1
         high_value_cat_bonus = 7.0 if (
             categories & {"product_release", "coding_tool", "ai_hardware", "open_source_model", "local_inference", "hands_on_review"}
         ) else 0.0
         primary_or_release_bonus = 5.0 if (tiers & {"primary_official", "open_source_release"}) else 0.0
         score_practical = min(25.0, 7.0 + prod_hits * 3.5 + high_value_cat_bonus + primary_or_release_bonus)
 
-        # 2. 信息差与读者切身利益 (25分)：会员权益、硬件实测、省钱/免费、编程工作流、应用商店/新入口
+        # 2. 信息差与读者切身利益 (25分)：旗舰新模型首发、会员权益、硬件实测、省钱/免费、编程工作流
         gap_hits = sum(1 for kw in INFO_GAP_AND_VALUE_SIGNALS if kw in lower_text)
         perk_or_hw_bonus = 0.0
+        if is_flagship_launch:
+            perk_or_hw_bonus += 7.0
         if any(k in lower_text for k in ("ultra", "third-party", "eligible coding agents", "credits", "权益", "会员", "free", "免费", "price", "降价", "1分钱", "2毛")):
             perk_or_hw_bonus += 8.0
         if any(k in lower_text for k in ("gb10", "dgx spark", "rtx", "hands-on", "24 hours", "small language models", "实测", "tok/s", "running local", "on your device")):
@@ -239,8 +291,11 @@ class TopicEngine:
 
         # 4. 视觉化与真实对比潜力 (15分)
         data_hits = len(DATA_VISUAL_PATTERN.findall(combined_text))
-        visual_topic_bonus = 4.0 if any(
-            k in lower_text for k in ("ultra", "coding agent", "app store", "gb10", "local", "small language", "performs comparably", "free", "免费", "对比", "评测", "1分钱")
+        visual_topic_bonus = 4.0 if (
+            is_flagship_launch
+            or any(
+                k in lower_text for k in ("ultra", "coding agent", "app store", "gb10", "local", "small language", "performs comparably", "free", "免费", "对比", "评测", "1分钱")
+            )
         ) else 0.0
         score_visual = min(15.0, 5.5 + data_hits * 3.0 + visual_topic_bonus)
 
