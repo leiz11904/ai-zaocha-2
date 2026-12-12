@@ -376,7 +376,57 @@ class OpenClawNotifier:
         cli_errors: list[str] = []
 
         if openclaw_bin and routes:
+            import uuid
+
             for route in routes[:3]:
+                # 1a. 优先调用宿主机正在运行的 OpenClaw Gateway RPC (`openclaw gateway call send`)：
+                # Gateway 驻留进程已通过 restoreContextTokens 加载微信 contextToken，跨 24h 无新消息仍可直推成功，且免去插件二次冷启动
+                gw_params: dict[str, str] = {
+                    "to": route["target"],
+                    "message": text,
+                    "idempotencyKey": f"zaocha2-{uuid.uuid4().hex[:16]}",
+                }
+                if route["channel"]:
+                    gw_params["channel"] = route["channel"]
+                if route["account"]:
+                    gw_params["accountId"] = route["account"]
+
+                gw_cmd = [
+                    openclaw_bin,
+                    "gateway",
+                    "call",
+                    "send",
+                    "--json",
+                    "--timeout",
+                    "25000",
+                    "--params",
+                    json.dumps(gw_params, ensure_ascii=False),
+                ]
+                try:
+                    gw_proc = subprocess.run(gw_cmd, capture_output=True, text=True, timeout=60, check=False)
+                    gw_out = (gw_proc.stdout.strip() or gw_proc.stderr.strip())[:300]
+                    if gw_proc.returncode == 0:
+                        logger.info(
+                            "OpenClaw Gateway RPC 个人微信通知已送达 (channel=%s, source=%s)",
+                            route["channel"] or "default",
+                            route["source"],
+                        )
+                        return NotifyResult(
+                            sent=True,
+                            channel=f"openclaw_gateway:{route['channel'] or 'default'}",
+                            message=text,
+                            detail=gw_out,
+                            route=route,
+                        )
+                    cli_errors.append(
+                        f"gateway_rpc({route['channel']}/{route['account'] or '-'}/{route['source']}) rc={gw_proc.returncode}: {gw_out}"
+                    )
+                except subprocess.TimeoutExpired:
+                    cli_errors.append(
+                        f"gateway_rpc({route['channel']}/{route['account'] or '-'}/{route['source']}) timeout(60s)"
+                    )
+
+                # 1b. 兜底回退到 `openclaw message send` 直连 CLI
                 cmd = [openclaw_bin, "message", "send"]
                 if route["channel"]:
                     cmd.extend(["--channel", route["channel"]])

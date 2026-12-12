@@ -452,9 +452,11 @@ def test_end_to_end_publish_existing_zero_ai_cost_and_readback(
     # 校验 OpenClaw 个人微信通知自动发现并成功送达
     assert report["openclaw_wechat_notification"]["sent"] is True
     assert len(openclaw_calls) == 1
-    assert "--channel" in openclaw_calls[0] and "openclaw-weixin" in openclaw_calls[0]
-    assert "--account" in openclaw_calls[0] and "clawbot-im-bot" in openclaw_calls[0]
-    assert "--target" in openclaw_calls[0] and "andy_personal@im.wechat" in openclaw_calls[0]
+    assert openclaw_calls[0][1:4] == ["gateway", "call", "send"]
+    gw_payload = json.loads(openclaw_calls[0][openclaw_calls[0].index("--params") + 1])
+    assert gw_payload["channel"] == "openclaw-weixin"
+    assert gw_payload["accountId"] == "clawbot-im-bot"
+    assert gw_payload["to"] == "andy_personal@im.wechat"
     assert "WX_REAL_DRAFT_MEDIA_ID_20261210" in report["openclaw_wechat_notification"]["message"]
 
     # 第二次重复执行同一命令：验证幂等防重，绝不重复上传素材或重复创建草稿
