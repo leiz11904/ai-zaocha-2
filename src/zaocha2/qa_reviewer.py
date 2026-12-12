@@ -229,6 +229,40 @@ class QualityReviewer:
                     score -= 12.0
                     break
 
+        from zaocha2.editor import ChiefEditor
+
+        if ChiefEditor.BORING_PR_COLON_RE.search(draft.title):
+            hard_failures.append(
+                f"标题缺乏点击欲（命中新闻通稿式开头‘{draft.title[:12]}’），请改为痛点解脱、省钱反差或好奇心钩子标题"
+            )
+            score -= 15.0
+
+        # 看客好处、工作/生活场景与前后对比硬门禁
+        body_no_img = re.sub(r"\[IMAGE:[^\]]+\]", "", draft.body_markdown)
+        benefit_scene_words = (
+            "省", "账单", "划算", "便宜", "不用", "不加钱", "免加钱", "一分钱", "额度",
+            "开会", "会议", "视频", "录音", "方案", "汇报", "合同", "文档", "表格", "网页",
+            "老板", "客户", "上班", "打工", "工作", "生活", "日常", "团队", "加班", "返工",
+        )
+        hit_benefit_scenes = [w for w in benefit_scene_words if w in body_no_img]
+        if len(hit_benefit_scenes) < 2:
+            hard_failures.append(
+                "正文未写清对看客的实际好处或缺少真实工作/生活场景（如开会、写方案、省钱、日常办公），请结合生活工作场景重写"
+            )
+            score -= 15.0
+
+        has_before_anchor = any(
+            w in body_no_img for w in ("以前", "过去", "原来", "以往", "旧版", "上代", "上一代", "对手", "别家")
+        )
+        has_after_anchor = any(
+            w in body_no_img for w in ("现在", "如今", "这次", "新版", "直接", "今天")
+        )
+        if not (has_before_anchor and has_after_anchor):
+            hard_failures.append(
+                "正文缺少鲜明的『以前 vs 现在 / 对手 vs 新版』对比，请把看客以前怎么受罪、现在怎么省事省钱对比讲透"
+            )
+            score -= 12.0
+
         from zaocha2.proofreader import check_unpaired_cn_brackets
 
         bracket_errs = check_unpaired_cn_brackets(f"{draft.title}\n{draft.body_markdown}")

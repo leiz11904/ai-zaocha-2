@@ -596,3 +596,77 @@ def test_plain_chinese_gate_blocks_technical_changelog_and_ranks_flagship_first(
     assert "每日一题" not in rendered_html
 
 
+def test_click_title_scorer_and_reader_benefit_contrast_gate(tmp_path: Path) -> None:
+    """
+    验证：
+    1. 标题竞争直接淘汰“ChatGPT大升级：…”平庸通稿腔，选出带看客职场痛点解脱与点击欲望的好标题；
+    2. 正文若不写对看客的实际好处、无工作/生活场景或无“以前 vs 现在”对比，直接被 QualityReviewer 拦截打回。
+    """
+    from zaocha2.editor import ChiefEditor
+    from zaocha2.publish_existing import serialize_body_markdown
+
+    cfg = AppConfig.load(data_dir=tmp_path)
+    db = Database(cfg.db_path)
+    comp = ComplianceEngine(cfg, db)
+    llm = GeminiClient(cfg, db, allow_paid_calls=False)
+    editor = ChiefEditor(cfg, comp, llm)
+    qa = QualityReviewer(cfg, comp)
+
+    selected, _backups, evaluated = editor.score_and_select_titles(
+        "run-click-title",
+        [
+            {"title": "ChatGPT大升级：能直接听懂视频里的微弱声音", "style": "场景痛点"},
+            {"title": "OpenAI推出新旗舰GPT-6.3 Astra模型", "style": "行业变局"},
+            {"title": "1小时会议录像不用硬啃了，ChatGPT连谁在敷衍都能听出来", "style": "场景痛点"},
+            {"title": "不加一分钱额度直接翻3倍，ChatGPT替打工人省下大半天活", "style": "利益效率直击"},
+        ],
+    )
+    pr_cand = next(c for c in evaluated if "大升级：" in c.title)
+    assert pr_cand.passed_compliance is False
+    assert selected in (
+        "1小时会议录像不用硬啃了，ChatGPT连谁在敷衍都能听出来",
+        "不加一分钱额度直接翻3倍，ChatGPT替打工人省下大半天活",
+    )
+
+    pack = EvidencePack(
+        topic_id=1,
+        topic_title="GPT-6.3 Astra",
+        sources=[{"source_name": "OpenAI", "source_tier": "primary_official", "source_url": "https://openai.com/x", "published_at": "2026-12-12"}],
+        verified_claims=[{"claim": "1 hour video and 3x quota", "source_name": "OpenAI", "source_url": "https://openai.com/x", "evidence_type": "official"}],
+        verified_metrics=[],
+        is_sufficient=True,
+    )
+    # 构造一篇只讲网球轨迹、没有生活工作好处也无前后对比的平淡稿件
+    no_benefit_sections = [
+        {
+            "heading": "识别网球飞行弧线",
+            "paragraphs": [
+                "这段演示测试了一颗网球在球场空中的飞行弧线，通过球拍击球的声音配合画面计算落点轨迹。" * 6,
+                "模型能够把声音波形和画面帧结合起来分析体育运动里的物理抛物线规律。" * 6,
+            ],
+            "image_slot_ids": ["img_1"],
+        }
+    ]
+    nb_md = serialize_body_markdown(
+        "新模型可以识别体育测试里的网球击球声。",
+        no_benefit_sections,
+        "这项声音画面识别技术已经对外展示。",
+    )
+    nb_draft = ArticleDraft(
+        title="ChatGPT大升级：能直接听懂视频里的微弱声音",
+        digest="网球轨迹识别。",
+        opening="新模型可以识别体育测试里的网球击球声。",
+        sections=no_benefit_sections,
+        conclusion="这项声音画面识别技术已经对外展示。",
+        body_markdown=nb_md,
+        char_count=count_chinese_body_chars(nb_md),
+    )
+    rep = qa.review_text_only("run-no-benefit", nb_draft, pack)
+    assert rep.passed is False
+    jf = " | ".join(rep.hard_failures)
+    assert "标题缺乏点击欲" in jf
+    assert "对看客的实际好处" in jf
+    assert "对比" in jf
+
+
+

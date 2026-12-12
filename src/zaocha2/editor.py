@@ -82,14 +82,24 @@ class ChiefEditor:
         self.normal_max_chars = int(ed.get("normal_max_chars", 800))
         self.special_max_chars = int(ed.get("special_max_chars", 1200))
 
+    BORING_PR_TITLE_RE = re.compile(
+        r"(大升级|重磅升级|正式发布|重磅发布|正式上线|重磅上线|全新发布|推出新旗舰|迎来更新|版本更新|一文看懂|深度解析)"
+    )
+    BORING_PR_COLON_RE = re.compile(
+        r"^[A-Za-z0-9\u4e00-\u9fff\s\-\.]{1,14}(?:大升级|升级了|正式发布|重磅发布|正式上线|发布|上线|更新)[：:]"
+    )
+
     def score_and_select_titles(
         self,
         run_id: str,
         raw_candidates: list[Any],
+        *,
+        editor_pick: str = "",
     ) -> tuple[str, list[str], list[TitleCandidate]]:
         evaluated: list[TitleCandidate] = []
         seen: set[str] = set()
         compliant_backup_pool: list[TitleCandidate] = []
+        pick_clean = (editor_pick or "").strip()
 
         for item in raw_candidates:
             if isinstance(item, str):
@@ -112,21 +122,55 @@ class ChiefEditor:
                 reject_reason = f"标题视觉字宽 {clen} 超过上限 {self.hard_max_len}"
             elif clen < 8:
                 reject_reason = f"标题过短({clen}字)，信息量不足"
+            elif self.BORING_PR_COLON_RE.search(title):
+                reject_reason = "命中新闻通稿式平庸标题开头（如‘XX大升级：’），缺乏点击欲望"
 
-            score = 60.0
+            score = 55.0
             if not reject_reason:
-                if 13 <= clen <= self.target_max_len:
-                    score += 16.0
-                elif clen <= self.hard_max_len:
+                if 15 <= clen <= self.target_max_len:
+                    score += 15.0
+                elif 12 <= clen <= self.hard_max_len:
                     score += 8.0
-                if re.search(r"\d+(?:\.\d+)?[%xX倍万亿KMB美元元刀款]?", title):
+                # 1. 具体对比数字/倍数/金钱时间量级 (+10)
+                if re.search(
+                    r"(\d+(?:\.\d+)?[%xX倍万亿小时分钟秒天美元元刀款]|十分之一|四分之一|三分之一|一半|翻三倍|翻倍|八成|九成)",
+                    title,
+                ):
                     score += 10.0
-                if any(p in title for p in ("：", "？", "，", "比", "降", "省", "别", "真相", "白名单", "差在哪")):
-                    score += 8.0
+                # 2. 切身痛点解脱与直接好处动词 (+12)
+                if any(
+                    k in title
+                    for k in (
+                        "不用再", "再也不用", "不用", "终于", "省下", "省掉", "省了",
+                        "不加钱", "免加钱", "一分钱", "硬啃", "熬夜", "返工", "加班",
+                        "歇了", "坐不住", "开窍", "摸透", "白忙", "少花",
+                    )
+                ):
+                    score += 12.0
+                # 3. 真实职场/生活高频场景与看客代入感 (+10)
+                if any(
+                    k in title
+                    for k in (
+                        "你", "打工人", "上班", "开会", "会议", "录音", "老板", "客户",
+                        "方案", "PPT", "网页", "合同", "纪要", "会员", "账单", "钱包",
+                    )
+                ):
+                    score += 10.0
+                # 4. 好奇心缺口、反差转折与追问感 (+9) —— 注意不再给平庸冒号“：”加分！
+                if any(
+                    p in title
+                    for p in ("？", "为什么", "凭什么", "到底", "居然", "竟然", "却", "只花", "只要", "比", "差在哪")
+                ):
+                    score += 9.0
+                # 5. 公关播报词重罚 (-24)
+                if self.BORING_PR_TITLE_RE.search(title):
+                    score -= 24.0
                 if title.count("！") > 1 or title.count("!") > 1:
                     score -= 12.0
                 if style in TITLE_STYLES:
-                    score += 4.0
+                    score += 3.0
+                if pick_clean and title == pick_clean and not self.BORING_PR_TITLE_RE.search(title):
+                    score += 10.0
             else:
                 score = 0.0
 
@@ -139,7 +183,6 @@ class ChiefEditor:
                 reject_reason=reject_reason,
             )
             evaluated.append(cand)
-            # 只要国内合规与反标题党通过，且长度在微信 64 字限制内，加入安全兜底池以防全因 1~2 字超长崩溃
             if comp.passed and 8 <= len(title) <= 60:
                 compliant_backup_pool.append(cand)
 
@@ -149,7 +192,7 @@ class ChiefEditor:
             reverse=True,
         )
         if not valid and compliant_backup_pool:
-            compliant_backup_pool.sort(key=lambda x: x.char_len)
+            compliant_backup_pool.sort(key=lambda x: (1 if self.BORING_PR_COLON_RE.search(x.title) else 0, x.char_len))
             best_fallback = compliant_backup_pool[0]
             best_fallback.passed_compliance = True
             best_fallback.score = 65.0
@@ -176,25 +219,32 @@ class ChiefEditor:
 
         n_src_imgs = len(pack.source_images)
         prompt = (
-            "你是《热乎的AI早茶》真人主编。我们的读者是**完全不懂代码、没听过计算机术语的普通上班族、小老板和大众读者**（不是程序员！）。\n"
-            "请基于核验证据包输出 JSON 策划方案。策划的唯一标准：**发给不写代码的家人或朋友看，3秒能看懂标题，1分钟能像听故事一样读完**。\n"
-            "【大众可读性与去 AI 味铁律】：\n"
-            "1. 生成 10 个大白话中文候选标题（覆盖反常识洞察、利益效率直击、数据对比、场景痛点、行业变局 5 类风格）：\n"
-            "   - **严禁出现冷门软件名、版本号或专业术语**（只有 OpenAI/ChatGPT/DeepSeek/谷歌/苹果/Claude/千问/豆包/Kimi 这类大众熟知的名字可进标题；严禁在标题写 SDK/CLI/显存/Token/MoE/v0.40 等词）。\n"
-            "   - 像朋友在微信里分享大新闻一样直白有反差，付费权益严禁写成“白嫖/免费用/白用”（用“免加钱用/自带额度”），视觉长度 15~25 字（硬上限 <=26 字）。\n"
-            "2. 只抓一件事讲透，砍掉 90% 技术边角料：\n"
-            "   - **严禁做成更新日志摘要或功能说明书**！把原文里只有程序员才懂的底层补丁（如 SDK、CUDA、命令行参数、英文跑分榜单原名）在策划阶段彻底丢弃！\n"
-            "   - 只聚焦普通人最关心的 1 个核心变化（它能帮人干什么活？能省多少钱或多少时间？有什么硬门槛？）。\n"
-            "3. 开头钩子 <=70 字：用日常生活或工作里的真实烦恼/账本反差切入，严禁写“XX发布了XX版本，一方面…另一方面…”。\n"
-            "4. 只规划 **2~3 个**大白话小标题（每条 5~11 字，不要写 4 个小节！）：\n"
-            "   - 严禁四字成语对偶或公关口号；要像朋友聊天时的追问或大实话（例如：“花四分之一的钱办同样的事”“它到底比以前聪明在哪”“普通人现在能直接用吗”）。\n"
+            "你是千万级爆款微信公众号《热乎的AI早茶》真人主编。我们的读者是**完全不写代码的普通上班族、老板和大众看客**。\n"
+            "请基于核验证据包输出 JSON 策划方案。策划只有两条最高标准：\n"
+            "① **标题让人滑过微信列表时一眼心动、忍不住立刻点进去看**；\n"
+            "② **正文每一段都围绕『这件事对看客到底有什么实在好处』，放进真实工作与生活场景里，用前后强烈对比讲透彻！**\n\n"
+            "【爆款策划五大铁律】：\n"
+            "1. 10 个高点击欲标题（candidate_titles，严禁公关通稿腔，同时严守国内合规不造假、不用‘震惊/史上最强’等低俗词）：\n"
+            "   - **绝对禁止写平庸通稿标题**！严禁写“XX大升级：…”“XX正式发布：…”“OpenAI推出…”“能听懂微弱声音”这种跟读者无关的功能播报！\n"
+            "   - 每个标题必须自带**【看客痛点场景或真金白银好处】+【强烈反差或悬念钩子】**，让人一看就觉得“这跟我的工作/钱包有关，不点进去亏了”！\n"
+            "   - 高点击欲好标题范式参考：\n"
+            "     * 痛点解脱型：《1小时会议录像不用硬啃了，ChatGPT连谁在敷衍都能听出来》\n"
+            "     * 省钱算账型：《不加一分钱额度直接翻3倍，ChatGPT这次把打工人痛点摸透了》\n"
+            "     * 悬念切身型：《你手机里的录音转写软件，为什么从今天起可以歇了？》\n"
+            "     * 实力反差型：《只花十分之一的钱干完同样的活，最贵AI这回真坐不住了》\n"
+            "   - 付费会员权益严禁写成“白嫖/免费用/白用”（用“不加一分钱/免加钱/自带额度”）；视觉字宽 16~25 字（硬上限 <=26 字）；并在 `best_click_title` 字段选出你认为普通人在朋友圈/订阅号列表最忍不住想点开的那 1 个标题。\n"
+            "2. 彻底抛弃实验室冷门演示，全部落进**日常生活与工作真实场景**：\n"
+            "   - 如果官方原文举的是“算网球飞行轨迹”或冷门跑分表，**不准拿来当主菜讲**！必须转化成看客每天亲身经历的场景（比如：开完1小时啰嗦长会整理纪要、回看培训/网课录像、核对客户发来的语音和录屏、赶时间改汇报方案或做展示网页、盘算每月会员费值不值）。\n"
+            "3. 规划 **2~3 个『好处直击』小标题**（每条 6~12 字）：\n"
+            "   - 小标题必须一眼写出**看客能拿到什么好处**（例如：“1小时会议录屏丢给它，不用再扒录音”“做方案网页少返工，花销只有对手十分之一”“老会员一分钱不加，可用次数直接翻三倍”），严禁写抽象功能名！\n"
+            "   - 每个小节的 `key_point` 必须明确写出：**【工作/生活具体场景】+【以前怎么折腾受罪 vs 现在怎么省事省钱的对比】**。\n"
+            "4. 开头钩子（opening_hook <=72字）：第一句直接扎进看客每天上班或生活里最烦的一个真实画面，第二句亮出今天的新变化帮你省掉了什么麻烦。\n"
             "5. 配图复用优先原则（有原图绝不浪费 API 生图！）：\n"
-            f"   - 当前证据包 `available_official_images` 中已提取到 {n_src_imgs} 张官方高清原图。\n"
-            "   - **只要 `available_official_images` 中有与内容匹配的官方原图，必须优先在 `reuse_source_images` 中直接选用（注明 image_id、role='inline_official' 或 'cover'，以及大白话中文图注 caption）**！\n"
-            "   - `chart_specs`：仅当证据包存在普通人一眼能懂的真实对比数字（如价格对比、得分对比）时输出 1 个（slot_id='chart_1'，图表标题和标签必须全用大白话中文），否则输出 `[]`。\n"
-            "   - `visual_prompts`（调用 Google API 生图）：**仅用于填补『官方原图 + 数据图』不足 1 封面 + 6 正文图的缺口**！若原图已够用则输出 `[]`！补充插画的 `caption` 图注也必须是大白话生活/办公场景说明，严禁写“核心工作流与技术机制拆解”这种术语图注；`prompt_en` 为温暖真实的现代办公/生活杂志摄影或插画感场景，零文字、不伪造软件 UI。\n"
+            f"   - 当前证据包 `available_official_images` 中已提取到 {n_src_imgs} 张官方高清原图；只要与内容匹配，优先在 `reuse_source_images` 中选用。\n"
+            "   - `chart_specs`：若有普通人一眼看懂的费用/额度/效率对比数字则输出 1 个（slot_id='chart_1'，全用大白话中文标签），否则输出 `[]`。\n"
+            "   - `visual_prompts`：仅填补『官方原图 + 数据图』不足 1 封面 + 6 正文图的缺口；图注 `caption` 必须写清对应的生活/工作对比场景，`prompt_en` 为真实生动的职场/生活杂志插画场景（零文字、不伪造软件UI）。\n"
             f"   - 从 [{theme_keys}] 选 1 个视觉主题填入 visual_theme。\n"
-            "6. 输出 JSON 字段：candidate_titles([{title, style}]), angle, visual_theme, opening_hook, "
+            "6. 输出 JSON 字段：candidate_titles([{title, style}]), best_click_title, angle, visual_theme, opening_hook, "
             "sections([{heading, key_point, image_slot_id}]), takeaway, "
             "reuse_source_images([{slot_id, role, image_id, caption}]), "
             "chart_specs([{slot_id, chart_type, title, subtitle, labels, values, unit, source_name, source_date}]), "
@@ -207,11 +257,13 @@ class ChiefEditor:
             prompt=prompt,
             tier="editorial",
             response_mime_type="application/json",
-            temperature=0.5,
+            temperature=0.55,
         )
         data = json.loads(_strip_json_fences(resp.text))
         selected, backups, evaluated = self.score_and_select_titles(
-            run_id, data.get("candidate_titles", [])
+            run_id,
+            data.get("candidate_titles", []),
+            editor_pick=str(data.get("best_click_title") or ""),
         )
 
         chosen_theme_key = str(data.get("visual_theme", "editorial_warm_studio")).strip()
