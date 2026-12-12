@@ -171,12 +171,14 @@ class TopicEngine:
                 sim = _cosine_sim(vec, s_vec)
                 shared_ents = ents & seed_ents[idx]
                 ent_overlap = len(shared_ents)
-                has_versioned_model_ent = any(bool(re.search(r"\d", e)) for e in shared_ents)
+                has_versioned_model_ent = any(
+                    len(e) >= 4 and bool(re.search(r"\d", e)) for e in shared_ents
+                )
 
-                if sim < 0.22 and not (has_versioned_model_ent and sim >= 0.12):
+                if sim < 0.22 and not (has_versioned_model_ent and sim >= 0.03):
                     continue
                 bonus = (
-                    0.26
+                    0.40
                     if has_versioned_model_ent
                     else (0.18 if ent_overlap >= 2 else (0.06 if ent_overlap == 1 else 0.0))
                 )
@@ -321,8 +323,21 @@ class TopicEngine:
         else:
             score_recency = 4.0
 
-        # 6. 纯学术来源抑制（避免纯 arXiv 论文挤压产品与实测热点）
+        # 6. 纯学术来源抑制 & 晦涩小版本补丁/后端底层库降权（避免 v0.40.22 更新日志或 GraphQL 插件挤压大众关心的重磅热点）
         academic_penalty = -18.0 if tiers == {"academic"} else 0.0
+        lead_title = _norm_hyphens(group[0].title)
+        is_minor_patch_release = bool(
+            re.search(r"\b(?:v|rust-v)?\d+\.\d+\.\d+[a-z0-9\-]*\b", lead_title, re.IGNORECASE)
+        )
+        is_niche_dev_plumbing = bool(
+            re.search(r"\b(graphql|datasette|orjson|protobuf|grpc|cmake|glibc)\b", lead_title, re.IGNORECASE)
+        )
+        dev_changelog_penalty = (
+            -22.0
+            if (is_minor_patch_release or is_niche_dev_plumbing)
+            and not ("primary_official" in tiers and is_flagship_launch)
+            else 0.0
+        )
 
         # 7. 真实人工偏好反馈加成
         feedback_adj = self._compute_feedback_adjustment(lower_text, feedbacks)
@@ -334,6 +349,7 @@ class TopicEngine:
             "visual_data_15": round(score_visual, 2),
             "recency_15": round(score_recency, 2),
             "academic_penalty": academic_penalty,
+            "dev_changelog_penalty": dev_changelog_penalty,
             "human_feedback_adj": feedback_adj,
             "heat_basis": heat_basis,
         }
@@ -344,6 +360,7 @@ class TopicEngine:
             + breakdown["visual_data_15"]
             + breakdown["recency_15"]
             + breakdown["academic_penalty"]
+            + breakdown["dev_changelog_penalty"]
             + breakdown["human_feedback_adj"]
         )
         total = max(0.0, min(100.0, round(numeric_sum, 2)))

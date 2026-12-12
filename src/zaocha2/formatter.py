@@ -65,15 +65,9 @@ class WeChatFormatter:
 
         parts: list[str] = [
             f'<section style="font-family:-apple-system,BlinkMacSystemFont,\'PingFang SC\',\'Helvetica Neue\',sans-serif;'
-            f'color:{ink};font-size:15px;line-height:1.78;letter-spacing:0.4px;padding:4px 2px;">',
-            # 顶部杂志眉标
-            f'<section style="border-left:4px solid {indigo};padding:8px 12px;'
-            f'background-color:{cream};border-radius:0 6px 6px 0;margin:0 0 18px;">'
-            f'<p style="margin:0;font-size:12px;color:{indigo};font-weight:700;letter-spacing:1px;">'
-            '热乎的AI早茶 · 每日一题</p>'
-            f'<p style="margin:6px 0 0;font-size:15px;font-weight:600;color:{ink};line-height:1.7;">'
-            f"{html.escape(draft.opening)}</p>"
-            "</section>",
+            f'color:{ink};font-size:16px;line-height:1.85;letter-spacing:0.4px;padding:4px 2px;">',
+            f'<p style="margin:0 0 16px;font-size:16px;line-height:1.85;color:{ink};">'
+            f"{html.escape(draft.opening)}</p>",
         ]
         after_opening_insert_idx = len(parts)
 
@@ -87,15 +81,12 @@ class WeChatFormatter:
         unreferenced_slots = [sid for sid in asset_by_slot if sid not in referenced_slots]
         overflow_queue: list[str] = []
 
-        for idx, sec in enumerate(draft.sections, start=1):
+        for sec in draft.sections:
             heading = html.escape(str(sec.get("heading", "")).strip())
             if heading:
                 parts.append(
-                    f'<section style="margin:24px 0 12px;display:flex;align-items:baseline;">'
-                    f'<span style="display:inline-block;background-color:{indigo};color:#FFFFFF;'
-                    f'font-size:12px;font-weight:700;padding:2px 7px;border-radius:4px;margin-right:8px;">'
-                    f"0{idx}</span>"
-                    f'<span style="font-size:17px;font-weight:700;color:{ink};">{heading}</span>'
+                    f'<section style="margin:26px 0 12px;border-left:3px solid {amber};padding-left:10px;">'
+                    f'<span style="font-size:17px;font-weight:700;color:{ink};line-height:1.45;">{heading}</span>'
                     "</section>"
                 )
             paras = [str(p).strip() for p in sec.get("paragraphs", []) if str(p).strip()]
@@ -107,7 +98,7 @@ class WeChatFormatter:
             # 严格图文交替：每段文字后最多穿插 1 张图，多余槽位进入 overflow_queue 由无图文本块承接
             for p_idx, p_raw in enumerate(paras):
                 parts.append(
-                    f'<p style="margin:0 0 14px;font-size:15px;line-height:1.78;color:{ink};">'
+                    f'<p style="margin:0 0 16px;font-size:16px;line-height:1.85;color:{ink};">'
                     f"{html.escape(p_raw)}</p>"
                 )
                 chosen_slot = ""
@@ -127,24 +118,21 @@ class WeChatFormatter:
                     overflow_queue.append(extra_slot)
 
         remaining_slots = [s for s in (overflow_queue + unreferenced_slots) if s not in used_slots]
-        # 优先在黄金开头卡片之后（01 小标题之前）承接 1 张溢出图，天然有文字隔开
+        # 优先在开头段落之后（首个小标题之前）承接 1 张溢出图，天然有文字隔开
         if remaining_slots:
             first_rem_html = _render_img_block(remaining_slots.pop(0))
             if first_rem_html:
                 parts.insert(after_opening_insert_idx, first_rem_html)
 
-        # 早茶结论卡片
+        # 自然收尾段落（不挂机械“早茶结论”招牌框，像真人专栏一样流畅收束）
         if draft.conclusion:
             parts.append(
-                f'<section style="margin:22px 0;padding:14px 16px;background-color:{cream};'
-                f'border:1px solid {border};border-top:3px solid {amber};border-radius:6px;">'
-                f'<p style="margin:0 0 6px;font-size:14px;font-weight:700;color:{amber};">☕ 早茶结论</p>'
-                f'<p style="margin:0;font-size:15px;line-height:1.75;color:{ink};">'
+                f'<p style="margin:20px 0 16px;padding-top:14px;border-top:1px solid {border};'
+                f'font-size:16px;line-height:1.85;color:{ink};">'
                 f"{html.escape(draft.conclusion)}</p>"
-                "</section>"
             )
 
-        # 若仍有 1 张剩余图（如第7或第8张图），置于早茶结论卡片之后
+        # 若仍有剩余图，置于结尾段之后
         while remaining_slots:
             rem_html = _render_img_block(remaining_slots.pop(0))
             if rem_html:

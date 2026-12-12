@@ -88,6 +88,7 @@ class QualityReviewer:
 
         self.banned_cliches: list[str] = list(config.banned_cliches.get("banned_cliches", []))
         self.banned_openings: list[str] = list(config.banned_cliches.get("banned_openings", []))
+        self.banned_jargon: list[str] = list(config.banned_cliches.get("banned_jargon", []))
 
     def _build_editorial_advisory(self, draft: ArticleDraft) -> dict[str, Any]:
         """独立内容编辑质量检查清单（客观可测特征 + 人工审阅提示，绝不伪造爆款高分）。"""
@@ -175,11 +176,30 @@ class QualityReviewer:
             hard_failures.append(f"正文命中 AI 套话/翻译腔: {', '.join(cliche_hits[:6])}")
             score -= 10.0 * len(cliche_hits)
 
-        # 结构化去 AI 味硬门禁：拦截“不是…而是…”泛滥、工整对偶公关小标题、单句报菜名与括号未闭合
+        # 大众可读性硬门禁：拦截普通读者看不懂的程序员底层黑话
+        full_check_txt = re.sub(r"\[IMAGE:[^\]]+\]", "", f"{draft.title}\n{draft.body_markdown}")
+        jargon_hits: list[str] = []
+        for jw in self.banned_jargon:
+            if re.fullmatch(r"[A-Za-z0-9\.\-]+", jw):
+                if re.search(rf"(?<![A-Za-z0-9\-]){re.escape(jw)}(?![A-Za-z0-9\-])", full_check_txt, re.IGNORECASE):
+                    jargon_hits.append(jw)
+            elif jw in full_check_txt:
+                jargon_hits.append(jw)
+        if jargon_hits:
+            hard_failures.append(
+                f"出现普通读者看不懂的技术黑话({', '.join(jargon_hits[:6])})，请彻底删掉底层开发细节或全部翻译成生活大白话"
+            )
+            score -= 15.0
+
+        # 结构化去 AI 味硬门禁：拦截“不是…而是…”“一方面…另一方面…”泛滥、工整对偶小标题、单句报菜名
         struct_cfg = self.config.banned_cliches.get("ai_structural_limits", {})
         max_not_but = int(struct_cfg.get("max_not_but_patterns", 1))
         max_sym_headings = int(struct_cfg.get("max_symmetric_comma_headings", 1))
         max_enum_pauses = int(struct_cfg.get("max_enum_pauses_in_sentence", 4))
+
+        if "一方面" in full_check_txt and "另一方面" in full_check_txt:
+            hard_failures.append("AI公关总结句式：禁止使用‘一方面…另一方面…’，请直接用聊天口吻讲一件事")
+            score -= 12.0
 
         not_but_hits = re.findall(r"不是[^。！？!\?\n]{1,24}而是", draft.body_markdown)
         if len(not_but_hits) > max_not_but:

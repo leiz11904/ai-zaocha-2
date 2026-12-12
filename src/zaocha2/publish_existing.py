@@ -304,7 +304,6 @@ def serialize_body_markdown(
             md_parts.append(f"[IMAGE:{extra_sid}]")
         md_parts.append("")
     if conclusion:
-        md_parts.append("## 早茶结论")
         md_parts.append(conclusion)
     return "\n".join(md_parts).strip()
 

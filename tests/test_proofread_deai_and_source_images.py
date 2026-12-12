@@ -486,3 +486,113 @@ def test_dec12_root_causes_open_source_release_hf_isolation_and_unicode_hyphen(t
     assert pack.is_sufficient is True
     assert pack.reject_reason == ""
 
+
+def test_plain_chinese_gate_blocks_technical_changelog_and_ranks_flagship_first(tmp_path: Path) -> None:
+    """
+    回归验证「大众可读性 + 去技术黑话 + 去AI八股框」：
+    1. 像 Ollama v0.40.22 这种小版本更新日志不得压过 OpenAI 旗舰新模型 GPT-6.3 Astra；
+    2. 含有 MLX/运行时/MoE/Go SDK/CUDA/prompt 及“一方面…另一方面…”“针对性调整/顺手补齐”的晦涩技术稿必须被 QualityReviewer 硬拦截；
+    3. WeChatFormatter 排版不再渲染机械模板框（无“每日一题”、无“☕ 早茶结论”）。
+    """
+    from zaocha2.collector import RawItem
+    from zaocha2.formatter import WeChatFormatter
+    from zaocha2.publish_existing import serialize_body_markdown
+    from zaocha2.topic_engine import TopicEngine
+
+    cfg = AppConfig.load(data_dir=tmp_path)
+    db = Database(cfg.db_path)
+    comp = ComplianceEngine(cfg, db)
+    qa = QualityReviewer(cfg, comp)
+    engine = TopicEngine(cfg, db)
+    now = datetime(2026, 12, 12, 1, 0, tzinfo=timezone.utc)
+
+    # 1. 验证旗舰模型首发 + HN 真实高热讨论合并后得分远高于小版本软件补丁 v0.40.22
+    items = [
+        RawItem(
+            source_name="GitHub Ollama Releases",
+            source_tier="open_source_release",
+            source_url="https://github.com/ollama/ollama/releases/tag/v0.40.22",
+            title="Ollama Release v0.40.22",
+            summary="MLX runtime pages inactive conversations to disk (10% max, 5% free) and supports 300GB VRAM model.",
+            published_at=(now - timedelta(hours=2)).isoformat(),
+            fetched_at=now.isoformat(),
+            content_hash="o1",
+            category="local_inference",
+            engagement={"github_release": True},
+        ),
+        RawItem(
+            source_name="OpenAI News",
+            source_tier="primary_official",
+            source_url="https://openai.com/index/introducing-gpt-6-3-astra",
+            title="Introducing GPT-6.3 Astra",
+            summary="We are introducing GPT-6.3 Astra, our new flagship model for everyday and professional work.",
+            published_at=(now - timedelta(hours=3)).isoformat(),
+            fetched_at=now.isoformat(),
+            content_hash="g1",
+            category="product_release",
+        ),
+        RawItem(
+            source_name="Hacker News AI Real Heat",
+            source_tier="community_real_heat",
+            source_url="https://artificialanalysis.ai/articles/gpt-6-3-astra",
+            title="GPT-6.3 Astra is 1 point behind Claude Fable 5.2 at ~4x lower cost per task",
+            summary="Hacker News real community discussion (1058 points, 594 comments).",
+            published_at=(now - timedelta(hours=2)).isoformat(),
+            fetched_at=now.isoformat(),
+            content_hash="g2",
+            category="hands_on_review",
+            engagement={"hn_points": 1058, "hn_comments": 594},
+        ),
+    ]
+    rid = db.get_or_create_run("2026-12-12-rank-check")["run_id"]
+    ranked = engine.rank_and_dedup(rid, items, now_utc=now, run_env="test")
+    assert "GPT-6.3 Astra" in ranked[0].cluster_title
+    assert len(ranked[0].items) == 2
+    ollama_c = next(c for c in ranked if "Ollama" in c.cluster_title)
+    assert ranked[0].score_total > ollama_c.score_total + 15.0
+
+    # 2. 验证晦涩技术腔与 AI 更新日志八股腔被 QualityReviewer 硬拦截
+    pack = EvidencePack(
+        topic_id=1,
+        topic_title="Ollama v0.40.22",
+        sources=[{"source_name": "Official", "source_tier": "open_source_release", "source_url": "https://github.com/ollama/ollama", "published_at": "2026-12-12"}],
+        verified_claims=[{"claim": "v0.40.22 300GB 512GB 24 hours 10% 5% B300 sm103 Qwen4", "source_name": "Official", "source_url": "https://github.com/ollama/ollama", "evidence_type": "official"}],
+        verified_metrics=[],
+        is_sufficient=True,
+    )
+    bad_opening = "这次核心改进做得很准：一方面帮用户省掉重启预热时间，另一方面把硬件胃口推到了 300GB 显存。"
+    bad_sections = [
+        {
+            "heading": "长对话不用重算",
+            "paragraphs": [
+                "以前卸载模型往往得重新过一遍 prompt。现在 MLX 运行时上线了分页机制，闲置超过 24 小时失效，最多占 10% 空间且留出 5% 容量。" + "普通人根本看不明白这些底层词是什么意思。" * 4,
+                "新版本支持多模态 MoE 模型，命令行也有针对性调整。几个毛病被顺手补齐，Go SDK 与 Windows CUDA 的底层依赖也同步拉齐。" + "这种更新日志堆砌完全不像公众号文章。" * 4,
+            ],
+            "image_slot_ids": ["img_1"],
+        }
+    ]
+    bad_conc = "日常跑本地模型的开发者可以直接升级，300GB 大模型推荐 512GB 电脑。"
+    bad_md = serialize_body_markdown(bad_opening, bad_sections, bad_conc)
+    bad_draft = ArticleDraft(
+        title="Ollama更新机制与300GB门槛",
+        digest="技术更新摘要。",
+        opening=bad_opening,
+        sections=bad_sections,
+        conclusion=bad_conc,
+        body_markdown=bad_md,
+        char_count=count_chinese_body_chars(bad_md),
+    )
+    rep = qa.review_text_only("run-jargon-gate", bad_draft, pack)
+    assert rep.passed is False
+    failures_txt = " | ".join(rep.hard_failures)
+    assert "看不懂的技术黑话" in failures_txt
+    assert "一方面…另一方面…" in failures_txt
+    assert "AI 套话/翻译腔" in failures_txt
+
+    # 3. 验证新版排版彻底去除“每日一题”与“早茶结论”八股框
+    fmt = WeChatFormatter(cfg)
+    rendered_html = fmt.render(bad_draft, [], pack)
+    assert "早茶结论" not in rendered_html
+    assert "每日一题" not in rendered_html
+
+

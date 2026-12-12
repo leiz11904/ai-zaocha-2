@@ -176,22 +176,25 @@ class ChiefEditor:
 
         n_src_imgs = len(pack.source_images)
         prompt = (
-            "你是《热乎的AI早茶 2.0》资深真人科技主编（文风接近《晚点 LatePost》与资深开发者聊早茶，绝不用 AI 公关腔），请基于核验证据包输出 JSON 策划方案。\n"
-            "【核心传播与严格去 AI 味要求】：\n"
-            "1. 生成 10 个中文候选标题（覆盖反常识洞察、利益效率直击、数据对比、场景痛点、行业变局 5 类风格）：\n"
-            "   - 说人话、有真实信息差和具体利益点，严禁说明书腔与标题党极限词；付费会员权益严禁写成“白嫖/免费用/白用”（用“免加钱用/独立额度”）。\n"
-            "   - 语义完整，视觉长度 15~25 字（硬上限 <=26 字）。\n"
-            "2. 开头钩子 <=75 字：开门见山抛真实痛点或账本反差，严禁宏大背景铺垫。\n"
-            "3. 规划 3~4 个小标题（每条 <=10 字）：\n"
-            "   - **严禁四字成语对偶或逗号对称公关口号**（如严禁写“单开小灶，不扣额度”“四款模型各司其职”“一键直连，隐私有边界”）！\n"
-            "   - 小标题要像真人随口给出的判断或追问，长短不对称（例如：“额度是单独算的”“四个型号别乱选”“企业号先别急”“这笔账到底划算吗”）。\n"
-            "4. 配图复用优先原则（极其重要——有原图绝不浪费 API 生图！）：\n"
+            "你是《热乎的AI早茶》真人主编。我们的读者是**完全不懂代码、没听过计算机术语的普通上班族、小老板和大众读者**（不是程序员！）。\n"
+            "请基于核验证据包输出 JSON 策划方案。策划的唯一标准：**发给不写代码的家人或朋友看，3秒能看懂标题，1分钟能像听故事一样读完**。\n"
+            "【大众可读性与去 AI 味铁律】：\n"
+            "1. 生成 10 个大白话中文候选标题（覆盖反常识洞察、利益效率直击、数据对比、场景痛点、行业变局 5 类风格）：\n"
+            "   - **严禁出现冷门软件名、版本号或专业术语**（只有 OpenAI/ChatGPT/DeepSeek/谷歌/苹果/Claude/千问/豆包/Kimi 这类大众熟知的名字可进标题；严禁在标题写 SDK/CLI/显存/Token/MoE/v0.40 等词）。\n"
+            "   - 像朋友在微信里分享大新闻一样直白有反差，付费权益严禁写成“白嫖/免费用/白用”（用“免加钱用/自带额度”），视觉长度 15~25 字（硬上限 <=26 字）。\n"
+            "2. 只抓一件事讲透，砍掉 90% 技术边角料：\n"
+            "   - **严禁做成更新日志摘要或功能说明书**！把原文里只有程序员才懂的底层补丁（如 SDK、CUDA、命令行参数、英文跑分榜单原名）在策划阶段彻底丢弃！\n"
+            "   - 只聚焦普通人最关心的 1 个核心变化（它能帮人干什么活？能省多少钱或多少时间？有什么硬门槛？）。\n"
+            "3. 开头钩子 <=70 字：用日常生活或工作里的真实烦恼/账本反差切入，严禁写“XX发布了XX版本，一方面…另一方面…”。\n"
+            "4. 只规划 **2~3 个**大白话小标题（每条 5~11 字，不要写 4 个小节！）：\n"
+            "   - 严禁四字成语对偶或公关口号；要像朋友聊天时的追问或大实话（例如：“花四分之一的钱办同样的事”“它到底比以前聪明在哪”“普通人现在能直接用吗”）。\n"
+            "5. 配图复用优先原则（有原图绝不浪费 API 生图！）：\n"
             f"   - 当前证据包 `available_official_images` 中已提取到 {n_src_imgs} 张官方高清原图。\n"
-            "   - **只要 `available_official_images` 中有与内容匹配的官方原图，必须优先在 `reuse_source_images` 中直接选用（注明 image_id、role='inline_official' 或 'cover'，以及简明准确的中文图注 caption）**！\n"
-            "   - `chart_specs`：仅当证据包存在真实可横向对比数字时输出 1 个（slot_id='chart_1'），无真实对比数字则输出 `[]`。\n"
-            "   - `visual_prompts`（调用 Google API 生图）：**仅用于填补『官方原图 + 数据图』不足 1 封面 + 6 正文图的缺口**！如果官方原图已足够覆盖封面与 6 张以上正文图，`visual_prompts` 必须为空数组 `[]`！确需补充的 AI 插图 prompt_en 须为富有光影材质的科技杂志场景插画，严禁伪造软件 UI 截图。\n"
+            "   - **只要 `available_official_images` 中有与内容匹配的官方原图，必须优先在 `reuse_source_images` 中直接选用（注明 image_id、role='inline_official' 或 'cover'，以及大白话中文图注 caption）**！\n"
+            "   - `chart_specs`：仅当证据包存在普通人一眼能懂的真实对比数字（如价格对比、得分对比）时输出 1 个（slot_id='chart_1'，图表标题和标签必须全用大白话中文），否则输出 `[]`。\n"
+            "   - `visual_prompts`（调用 Google API 生图）：**仅用于填补『官方原图 + 数据图』不足 1 封面 + 6 正文图的缺口**！若原图已够用则输出 `[]`！补充插画的 `caption` 图注也必须是大白话生活/办公场景说明，严禁写“核心工作流与技术机制拆解”这种术语图注；`prompt_en` 为温暖真实的现代办公/生活杂志摄影或插画感场景，零文字、不伪造软件 UI。\n"
             f"   - 从 [{theme_keys}] 选 1 个视觉主题填入 visual_theme。\n"
-            "5. 输出 JSON 字段：candidate_titles([{title, style}]), angle, visual_theme, opening_hook, "
+            "6. 输出 JSON 字段：candidate_titles([{title, style}]), angle, visual_theme, opening_hook, "
             "sections([{heading, key_point, image_slot_id}]), takeaway, "
             "reuse_source_images([{slot_id, role, image_id, caption}]), "
             "chart_specs([{slot_id, chart_type, title, subtitle, labels, values, unit, source_name, source_date}]), "
@@ -333,8 +336,8 @@ class ChiefEditor:
             inlines_ai.append({
                 "slot_id": f"img_extra_{idx_fill}",
                 "role": "inline_ai",
-                "caption": "AI生成示意：核心工作流与技术机制拆解",
-                "prompt_en": f"Editorial magazine scene illustration #{idx_fill} depicting modern developer workflow for {pack.topic_title}, warm studio light, zero text",
+                "caption": "日常办公与使用场景示意",
+                "prompt_en": f"Warm editorial photography style scene #{idx_fill} showing everyday office worker using modern AI assistant, natural daylight, zero text",
             })
 
         normalized_vps: list[dict[str, str]] = []
