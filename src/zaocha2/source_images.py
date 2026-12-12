@@ -135,8 +135,9 @@ def extract_raw_image_candidates_from_soup(
         norm = _normalize_image_url(raw_u, page_url)
         if not norm or norm in seen_urls:
             return
-        # GitHub 自动生成的纯文字仓库卡片图（opengraph.githubassets.com）信息量低，跳过以免挤占正文图
-        if "opengraph.githubassets.com" in norm.lower():
+        # GitHub / Hugging Face 自动生成的纯文字仓库分享卡片信息量低，跳过以免挤占封面或正文图
+        low_norm = norm.lower()
+        if "opengraph.githubassets.com" in low_norm or "cdn-thumbnails.huggingface.co/social-thumbnails" in low_norm:
             return
         check_blob = f"{norm} {alt_txt}"
         if JUNK_IMAGE_PATTERNS.search(check_blob):
