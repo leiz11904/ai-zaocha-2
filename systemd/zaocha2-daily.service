@@ -26,10 +26,9 @@ IOSchedulingClass=best-effort
 IOSchedulingPriority=6
 TimeoutStartSec=3600
 
-# 安全加固（保留宿主机 /tmp 与 ~/.openclaw 通知连通性）
+# 安全加固（保护系统目录只读，同时允许 /var/lib/zaocha2、/tmp 与 ~/.openclaw 正常读写以支持通知 CLI）
 NoNewPrivileges=true
-ProtectSystem=strict
-ReadWritePaths=/var/lib/zaocha2
+ProtectSystem=full
 
 [Install]
 WantedBy=multi-user.target
