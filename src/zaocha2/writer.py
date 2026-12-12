@@ -33,6 +33,33 @@ def count_chinese_body_chars(text: str) -> int:
     return len(zh_chars) + len(en_tokens)
 
 
+def fit_wechat_digest(text: str, max_utf8_bytes: int = 114) -> str:
+    """按微信公众号草稿箱 digest 的 120 UTF-8 字节上限在完整分句处优雅收尾，彻底防止微信后台半截断字。"""
+    s = " ".join((text or "").strip().split())
+    if len(s.encode("utf-8")) <= max_utf8_bytes:
+        return s
+    clauses = re.split(r"([。！？；，])", s)
+    acc = ""
+    i = 0
+    while i < len(clauses):
+        piece = clauses[i] + (clauses[i + 1] if i + 1 < len(clauses) else "")
+        cand = acc + piece
+        if len(cand.encode("utf-8")) <= max_utf8_bytes - 3:
+            acc = cand
+            i += 2
+        else:
+            break
+    if len(acc) >= 14:
+        return acc.rstrip("，； ") + ("。" if not acc.endswith(("。", "！", "？")) else "")
+    # 若单句本身超长，按字节安全回退到字符边界
+    out = ""
+    for ch in s:
+        if len((out + ch).encode("utf-8")) > max_utf8_bytes - 3:
+            break
+        out += ch
+    return out.rstrip("，、； ") + "…"
+
+
 def _strip_json_fences(raw: str) -> str:
     text = raw.strip()
     if text.startswith("```"):
@@ -179,7 +206,7 @@ class ArticleWriter:
         char_count = count_chinese_body_chars(body_md)
         return ArticleDraft(
             title=brief.selected_title,
-            digest=digest or opening[:54],
+            digest=fit_wechat_digest(digest or opening),
             opening=opening,
             sections=sections,
             conclusion=conclusion,

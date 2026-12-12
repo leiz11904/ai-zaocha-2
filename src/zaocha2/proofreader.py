@@ -13,7 +13,7 @@ from zaocha2.config import AppConfig
 from zaocha2.fact_checker import EvidencePack, FactChecker
 from zaocha2.llm_client import GeminiClient
 from zaocha2.publish_existing import serialize_body_markdown
-from zaocha2.writer import ArticleDraft, count_chinese_body_chars
+from zaocha2.writer import ArticleDraft, count_chinese_body_chars, fit_wechat_digest
 
 logger = logging.getLogger("zaocha2.proofreader")
 
@@ -224,7 +224,7 @@ class Proofreader:
         entities = _extract_mixed_case_entities(pack)
 
         title = _clean_text_deterministic(draft.title, entities, fixes, is_heading=True)
-        digest = _clean_text_deterministic(draft.digest, entities, fixes)[:54]
+        digest = fit_wechat_digest(_clean_text_deterministic(draft.digest, entities, fixes))
         opening = _clean_text_deterministic(draft.opening, entities, fixes)
         new_sections: list[dict[str, Any]] = []
         for sec in draft.sections:
@@ -352,7 +352,7 @@ class Proofreader:
         p_body = serialize_body_markdown(p_opening, raw_sections, p_conclusion)
         candidate = ArticleDraft(
             title=str(pd.get("title") or cleaned.title).strip(),
-            digest=str(pd.get("digest") or cleaned.digest).strip()[:54],
+            digest=fit_wechat_digest(str(pd.get("digest") or cleaned.digest).strip()),
             opening=p_opening,
             sections=raw_sections,
             conclusion=p_conclusion,
