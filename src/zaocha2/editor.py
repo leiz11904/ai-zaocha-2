@@ -244,11 +244,19 @@ class ChiefEditor:
             "   - 小标题必须一眼写出**看客能拿到什么好处**（例如：“1小时会议录屏丢给它，不用再扒录音”“做方案网页少返工，花销只有对手十分之一”“老会员一分钱不加，可用次数直接翻三倍”），严禁写抽象功能名！\n"
             "   - 每个小节的 `key_point` 必须明确写出：**【工作/生活具体场景】+【以前怎么折腾受罪 vs 现在怎么省事省钱的对比】**。\n"
             "4. 开头钩子（opening_hook <=72字）：第一句直接扎进看客每天上班或生活里最烦的一个真实画面，第二句亮出今天的新变化帮你省掉了什么麻烦。\n"
-            "5. 配图复用优先原则（有原图绝不浪费 API 生图！）：\n"
-            f"   - 当前证据包 `available_official_images` 中已提取到 {n_src_imgs} 张官方高清原图；只要与内容匹配，优先在 `reuse_source_images` 中选用。\n"
-            "   - `chart_specs`：若有普通人一眼看懂的费用/额度/效率对比数字则输出 1 个（slot_id='chart_1'，全用大白话中文标签），否则输出 `[]`。\n"
-            "   - `visual_prompts`：仅填补『官方原图 + 数据图』不足 1 封面 + 6 正文图的缺口；图注 `caption` 必须写清对应的生活/工作对比场景，`prompt_en` 为真实生动的职场/生活杂志插画场景（零文字、不伪造软件UI）。\n"
-            f"   - 从 [{theme_keys}] 选 1 个视觉主题填入 visual_theme。\n"
+            "5. 配图复用优先原则（有原图绝不浪费 API 生图，需补图时每张必须有独立生活/职场画面！）：\n"
+            f"   - 当前证据包 `available_official_images` 中已提取到 {n_src_imgs} 张官方高清原图；只要与内容匹配，必须优先在 `reuse_source_images` 中选用。\n"
+            "   - `chart_specs`：仅当证据包中有 2 个以上可直接对比的具体数字时输出 1 个（slot_id='chart_1'，全用大白话中文标签），否则输出 `[]`。\n"
+            + (
+                "   - `visual_prompts`：当前官方原图已足够覆盖 1 封面 + 6 正文图，请输出空数组 `[]`！\n"
+                if n_src_imgs >= 7
+                else (
+                    f"   - `visual_prompts`：为填补『官方原图({n_src_imgs}张) + 数据图』不足 1 封面 + 6 正文图的缺口，"
+                    "请输出 **1 个 role='cover' 封面 + 6 个各不相同的 role='inline_ai' 正文场景插图**（程序会自动扣除已复用的官方原图与数据图，只对剩余缺口调用生图 API）。"
+                    "每张图的 `caption` 图注必须是一句鲜活的大白话工作/生活对比说明（严禁写‘日常办公示意’这类空洞套话），`prompt_en` 必须描绘具体、温暖、各不重复的真实职场/生活人物场景（零文字、不伪造软件UI）。\n"
+                )
+            )
+            + f"   - 从 [{theme_keys}] 选 1 个视觉主题填入 visual_theme。\n"
             "6. 输出 JSON 字段：candidate_titles([{title, style}]), best_click_title, angle, visual_theme, opening_hook, "
             "sections([{heading, key_point, image_slot_id}]), takeaway, "
             "reuse_source_images([{slot_id, role, image_id, caption}]), "
