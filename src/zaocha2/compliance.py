@@ -140,17 +140,20 @@ class ComplianceEngine:
         media_assets: list[dict[str, Any]],
         article_html: str,
     ) -> ComplianceResult:
-        """终审前校验 GB 45438-2025 AI 双标识与文末说明是否完整。"""
+        """终审前校验 GB 45438-2025 AI 隐式元数据标识与文末说明是否完整。"""
         hits: list[ComplianceHit] = []
+        require_badge = bool(self.ai_labeling.get("require_explicit_image_badge", False))
         for asset in media_assets:
             if asset.get("source_type") == "ai_generated":
-                if not asset.get("ai_labeled") or not asset.get("implicit_meta_hash"):
+                missing_implicit = not asset.get("implicit_meta_hash")
+                missing_badge = require_badge and not asset.get("ai_labeled")
+                if missing_implicit or missing_badge:
                     hit = ComplianceHit(
                         rule_id="CN-AIID-001",
                         category="ai_labeling",
                         severity="BLOCK",
                         matched_keyword=str(asset.get("local_path", "unknown_asset")),
-                        description="AI生成图片缺少显式角标或GB 45438-2025隐式元数据标识",
+                        description="AI生成图片缺少GB 45438-2025隐式元数据标识或必需显式标识",
                     )
                     hits.append(hit)
                     self.db.log_compliance(

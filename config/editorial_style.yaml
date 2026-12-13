@@ -1,53 +1,100 @@
-# 内容质量标准与精品科技杂志视觉规范（独立视觉主题 + 50/25/25 配图比例）
+# 「热乎的AI早茶」微信公众号通用内容创作规范 V3.0 核心配置
+spec_version: "3.0"
+
 editorial:
-  normal_min_chars: 500
-  normal_max_chars: 800
-  special_max_chars: 1200
-  special_topic_min_score: 90.0
-  max_opening_chars: 80
-  max_sentences_per_paragraph: 3
+  brand_name: "热乎的AI早茶"
+  normal_min_chars: 450
+  normal_max_chars: 1100
+  special_max_chars: 1600
+  special_topic_min_score: 88.0
+  max_opening_chars: 105          # V3.0 05: 前100字内讲清发生了什么、谁发布了什么、为什么值得关注
+  max_sentences_per_paragraph: 4
   title_target_max_chars: 26
-  title_hard_max_chars: 28
-  candidate_title_count: 10
-  min_inline_images: 6
-  max_inline_images: 9
+  title_hard_max_chars: 32
+  candidate_title_count: 6        # V3.0 04: 至少生成5个不同方向的候选标题
+  min_inline_images: 3            # V3.0 09: 按内容需要配图，不为凑数而硬堆同质图
+  max_inline_images: 8
   cover_width: 900
   cover_height: 383
-  min_topic_score: 72.0          # 统一 100 分口径下的严选阈值，禁止降低阈值凑数
+  min_topic_score: 72.0           # 统一 100 分口径下的严选阈值，禁止降低阈值凑数
   dedup_window_days: 30
-  min_qa_score: 80.0
+  min_qa_score: 85.0              # V3.0 12: 总分达到85分以上才允许进入公众号草稿箱
   max_qa_retries: 2
+  # 保留每日 3 个热门开源模型 + 3 条 AI 行业动态的合集生产配置
+  daily_digest_quota:
+    open_source_models: 3
+    industry_news: 3
+
+# V3.0 12: 自动化质量审核 100 分制权重表
+qa_rubric_v3:
+  fact_and_tech_accuracy: 25
+  news_value_and_timeliness: 15
+  title_attractiveness: 15
+  body_info_value: 15
+  language_naturalness: 10
+  content_differentiation: 5
+  visual_quality_and_relevance: 10
+  mobile_layout: 5
+
+# V3.0 06 & 09: 六大新闻类型差异化内容策略与视觉策略
+content_types:
+  model_release:
+    label: "新模型发布"
+    focus: "模型核心能力、技术架构特点、关键基准数据与测试条件、部署条件及实际应用价值"
+    visual_guidance: "优先复用官方发布视觉、真实评测对比图或模型品牌/能力展示图，避免抽象芯片与通用办公场景"
+  product_update:
+    label: "产品更新"
+    focus: "新增核心功能、版本关键变化、适用人群与使用边界、实际使用价值"
+    visual_guidance: "优先复用官方真实产品界面截图或功能演示图，禁止AI伪造软件UI界面"
+  industry_news:
+    label: "行业新闻"
+    focus: "事件本身关键事实、发生背景、各方动作及可能产生的行业影响"
+    visual_guidance: "优先展示相关新闻主体、企业标识、设备或客观事件概念图，禁止AI生成图冒充真实新闻现场"
+  tech_breakthrough:
+    label: "技术突破"
+    focus: "要解决的核心技术瓶颈、实现路径与突破成果、实验条件及技术意义"
+    visual_guidance: "采用对应技术原理或成果的清晰概念插图或基于真实实验数据的对比图表"
+  open_source_project:
+    label: "开源项目"
+    focus: "项目核心用途、与同类工具的差异化特点、许可协议与硬件部署条件、官方项目地址"
+    visual_guidance: "优先复用官方仓库架构图、运行效果原图或真实性能对比图表，文末附官方仓库名称或地址"
+  application_case:
+    label: "应用案例"
+    focus: "真实落地场景、实施过程与技术选型、可验证的实际效果与局限性"
+    visual_guidance: "围绕具体行业真实应用场景与成果展示，严禁编造虚构客户案例或测试日志"
 
 visual_brand:
-  name: "热乎的AI早茶 2.0"
-  # 严格配图结构比例：不再把所有图片做成枯燥技术信息图
+  name: "热乎的AI早茶"
   image_mix_policy:
-    creative_scene_illustration_ratio: 0.50   # ~50% 创意插图与故事化场景图
-    official_product_screenshot_ratio: 0.25   # ~25% 真实官方产品图/授权界面截图
-    real_data_and_diagram_ratio: 0.25         # ~25% 真实数据对比图与精简原理图
+    official_or_real_evidence_priority: true
+    avoid_cliche_motifs:
+      - "glowing microchip"
+      - "humanoid robot"
+      - "abstract neon cyber brain"
+      - "generic office desk repetition"
   palette:
     bg_cream: "#F7F5F0"
     card_bg: "#FFFFFF"
     ink_primary: "#1F242B"
     ink_secondary: "#5B6472"
-    accent_indigo: "#2646D6"
-    accent_amber: "#D97706"
+    accent_indigo: "#1E3A8A"
+    accent_amber: "#B45309"
     accent_teal: "#0F766E"
-    border_light: "#E5E2DC"
-  # 多套独立视觉主题，按每篇文章主题气质择一匹配，避免千篇一律
+    border_light: "#E5E7EB"
   article_visual_themes:
-    editorial_warm_studio:
-      label: "暖调编辑部杂志风（适合会员权益、效率变革与消费决策）"
-      prompt_prefix: "Warm editorial magazine illustration inspired by The New Yorker and Monocle, tactile paper texture, sunlit coffee-desk and modern developer studio mood, rich terracotta, deep navy, and cream palette, expressive storytelling, zero garbled text, no watermarks."
+    editorial_clean_tech:
+      label: "专业科技媒体极简编辑风（适合新模型发布与行业动态）"
+      prompt_prefix: "Clean contemporary tech journalism editorial illustration inspired by MIT Technology Review and The Economist, crisp geometric clarity, restrained ink-blue, slate, and warm off-white palette, zero embedded text, no glowing chips, no humanoid robots, no watermarks."
     industrial_hardware_photo:
-      label: "工业摄影与材质光影风（适合桌面AI硬件、芯片与本地部署）"
-      prompt_prefix: "High-craft industrial design studio photography style, brushed aluminum and matte obsidian hardware aesthetic, dramatic rim lighting on clean architectural desk, Wired magazine cover art direction, crisp depth of field, zero garbled text, no watermarks."
-    kinetic_code_atelier:
-      label: "极简终端与光影工作室风（适合AI编程工具与Agent工作流）"
-      prompt_prefix: "Contemporary editorial illustration of a calm late-night software studio, warm desk lamp glow contrasting with subtle emerald and cobalt UI light reflections, tactile mid-century modern geometric forms, zero garbled text, no watermarks."
-    botanical_prism_editorial:
-      label: "人文科技拼贴风（适合开源生态与行业格局变局）"
-      prompt_prefix: "Modernist editorial collage combining organic paper cutouts, subtle glass prism reflections, and clean architectural shadows, soft sage, ochre, and ink-blue tones, refined tech magazine aesthetic, zero garbled text, no watermarks."
+      label: "工业设计与硬件光影风（适合算力、芯片与硬件基础设施）"
+      prompt_prefix: "High-craft industrial design studio photography aesthetic, brushed metal, precision optical glass, clean architectural lighting, Wired magazine art direction, zero text, no generic sci-fi neon, no watermarks."
+    architectural_concept_art:
+      label: "建筑结构与系统原理风（适合技术突破、推理与训练架构）"
+      prompt_prefix: "Refined modernist architectural diagram illustration using physical paper, glass blocks, and directional daylight shadows to express system structure and data flow, muted ochre, teal, and charcoal palette, zero text, no robots, no watermarks."
+    documentary_scene_editorial:
+      label: "纪实行业场景风（适合真实行业应用案例与产品落地）"
+      prompt_prefix: "Subtle documentary-style editorial illustration depicting a specific real-world industry environment (laboratory, studio, factory floor, or research workshop), natural lighting, distinct composition, zero text, never mimicking fake news photos, no watermarks."
   magazine_prompt_prefix: >
-    Refined tech magazine editorial illustration, expressive composition, rich tactile lighting,
-    story-driven visual metaphor, zero garbled text, no watermarks, no realistic celebrity portraits.
+    Professional Chinese tech media editorial illustration, distinct visual composition per image,
+    zero embedded text or fake UI screenshots, no glowing microchips, no humanoid robots,
+    no watermarks, no realistic celebrity portraits.

@@ -137,8 +137,12 @@ class VisualProducer:
         ed = config.editorial_style.get("editorial", {})
         self.cover_w = int(ed.get("cover_width", 900))
         self.cover_h = int(ed.get("cover_height", 383))
-        self.badge_text = str(
-            config.compliance.get("ai_labeling", {}).get("explicit_badge_text", "AI生成示意")
+        ai_lbl = config.compliance.get("ai_labeling", {})
+        self.require_explicit_badge = bool(ai_lbl.get("require_explicit_image_badge", False))
+        self.badge_text = (
+            str(ai_lbl.get("explicit_badge_text", "")).strip()
+            if self.require_explicit_badge
+            else ""
         )
 
     def generate_assets(
@@ -183,7 +187,7 @@ class VisualProducer:
                 out_path,
                 produce_id=produce_id,
                 model_id=resp.model,
-                badge_text=self.badge_text,
+                badge_text=(self.badge_text or None),
             )
             resized.close()
 
@@ -193,7 +197,7 @@ class VisualProducer:
                 local_path=str(out_path),
                 source_type="ai_generated",
                 model_or_source=resp.model,
-                caption=caption or "AI生成概念示意",
+                caption=caption,
                 prompt_or_spec=full_prompt,
                 ai_labeled=True,
                 implicit_meta_hash=meta_hash,

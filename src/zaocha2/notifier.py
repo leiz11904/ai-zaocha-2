@@ -336,11 +336,11 @@ class OpenClawNotifier:
         )
         rb_line = f"\n官方回读校验：{readback_summary}" if readback_summary else ""
         return (
-            f"☕【热乎的AI早茶 2.0】{run_date} 公众号草稿已写入并校验通过\n"
+            f"☕【热乎的AI早茶】{run_date} 公众号草稿已写入并校验通过\n"
             f"主标题：{title}\n"
             f"{backups}\n"
             f"摘要：{digest}\n"
-            f"规格：{char_count}字 | 封面1张 + 正文配图{inline_image_count}张 | 格式合规分 {qa_score:.1f}\n"
+            f"规格：{char_count}字 | 封面1张 + 正文配图{inline_image_count}张 | V3.0审核分 {qa_score:.1f}\n"
             f"草稿ID：{draft_media_id}"
             f"{rb_line}\n"
             f"{cost_line}\n"
@@ -358,7 +358,7 @@ class OpenClawNotifier:
         peak_rss_mb: float,
     ) -> str:
         return (
-            f"🛑【热乎的AI早茶 2.0】{run_date} 今日未写入草稿（宁缺毋滥）\n"
+            f"🛑【热乎的AI早茶】{run_date} 今日未写入草稿（宁缺毋滥）\n"
             f"原因：{reason}\n"
             f"成本与资源：本次 ${run_cost_usd:.4f} | 本月累计 ${month_cost_usd:.4f}/$50 | 峰值内存 {peak_rss_mb:.1f}MB"
         )

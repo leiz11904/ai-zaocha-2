@@ -459,8 +459,11 @@ class ProductionPipeline:
                 ).fetchall()
             ]
         delivery_report = {
+            "spec_version": "3.0",
             "run_id": run_id,
             "run_env": run_env,
+            "content_type": brief.metadata.get("content_type", ""),
+            "content_type_label": brief.metadata.get("content_type_label", ""),
             "selected_title": draft.title,
             "backup_titles": brief.backup_titles,
             "all_candidate_titles": [
@@ -471,6 +474,9 @@ class ProductionPipeline:
             "reused_official_images_count": len(official_assets),
             "ai_generated_images_count": len(ai_assets),
             "proofread_report": proof_report.__dict__,
+            "qa_score_v3": qa_report.score,
+            "qa_rubric_breakdown": qa_report.rubric_breakdown,
+            "qa_veto_failures": qa_report.veto_failures,
             "format_compliance_score": qa_report.format_compliance_score,
             "editorial_quality_review": qa_report.editorial_quality_review,
             "qa_metrics": qa_report.metrics,

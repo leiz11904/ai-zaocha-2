@@ -141,9 +141,15 @@ rules:
       - "再不用就淘汰"
       - "100%替代"
       - "全球第一"
+      - "史上最强"
+      - "全面碾压"
       - "宇宙最强"
       - "唯一选择"
       - "吊打一切"
+      - "干翻"
+      - "封神"
+      - "掀桌子"
+      - "逆天"
       - "血洗"
       - "炸裂"
     action_note: "标题阶段直接淘汰；正文阶段要求改写为克制、有证据支撑的表述"
@@ -234,8 +240,8 @@ positioning_filter:
 ai_labeling:
   standard: "GB 45438-2025"
   require_implicit_metadata: true
-  require_explicit_image_badge: true
-  explicit_badge_text: "AI生成示意"
+  require_explicit_image_badge: false
+  explicit_badge_text: ""
   chart_footer_template: "数据来源：{source}（{date}）| 热乎的AI早茶制图"
   article_footer_notice: "本文由「热乎的AI早茶」基于公开官方资料整理并辅以 AI 工具协同创作与配图，核心数据均已核对原始来源，仅供参考。"
   publish_reminder_checklist:

@@ -43,31 +43,50 @@ class WeChatFormatter:
         cream = self.palette.get("bg_cream", "#F7F5F0")
         border = self.palette.get("border_light", "#E5E2DC")
 
+        import re as _re
+
+        def _render_inline_bold(raw_text: str) -> str:
+            escaped = html.escape(raw_text)
+            return _re.sub(
+                r"\*\*([^*]{1,40})\*\*",
+                r'<strong style="font-weight:700;color:#111827;">\1</strong>',
+                escaped,
+            )
+
         asset_by_slot = {a.slot_id: a for a in assets if a.asset_role != "cover"}
         used_slots: set[str] = set()
+        title_norm = draft.title.strip()
 
-        def _render_img_block(slot_id: str) -> str:
+        def _render_img_block(slot_id: str, heading_ctx: str = "") -> str:
             asset = asset_by_slot.get(slot_id)
             if not asset:
                 return ""
             used_slots.add(slot_id)
             src = (url_map or {}).get(slot_id) or asset.local_path
-            caption = html.escape(asset.caption)
+            raw_cap = (asset.caption or "").strip()
+            # V3.0 09: 禁止图片标题和图注重复显示（若图注与文章标题或当前小标题完全一致则不重复显示下方图注）
+            show_cap = bool(raw_cap and raw_cap != title_norm and raw_cap != heading_ctx.strip())
+            caption_esc = html.escape(raw_cap)
+            cap_html = (
+                f'<p style="margin:6px 0 0;font-size:12px;line-height:1.5;color:{muted};">'
+                f"{caption_esc}</p>"
+                if show_cap
+                else ""
+            )
             return (
                 '<section style="margin:18px 0;text-align:center;">'
-                f'<img src="{html.escape(src)}" alt="{caption}" '
+                f'<img src="{html.escape(src)}" alt="{caption_esc}" '
                 'style="width:100%;height:auto;border-radius:8px;display:block;'
                 f'border:1px solid {border};" />'
-                f'<p style="margin:6px 0 0;font-size:12px;line-height:1.5;color:{muted};">'
-                f"{caption}</p>"
+                f"{cap_html}"
                 "</section>"
             )
 
         parts: list[str] = [
             f'<section style="font-family:-apple-system,BlinkMacSystemFont,\'PingFang SC\',\'Helvetica Neue\',sans-serif;'
-            f'color:{ink};font-size:16px;line-height:1.85;letter-spacing:0.4px;padding:4px 2px;">',
-            f'<p style="margin:0 0 16px;font-size:16px;line-height:1.85;color:{ink};">'
-            f"{html.escape(draft.opening)}</p>",
+            f'color:{ink};font-size:15px;line-height:1.82;letter-spacing:0.4px;padding:4px 2px;">',
+            f'<p style="margin:0 0 16px;font-size:15px;line-height:1.82;color:{ink};">'
+            f"{_render_inline_bold(draft.opening)}</p>",
         ]
         after_opening_insert_idx = len(parts)
 
@@ -82,10 +101,11 @@ class WeChatFormatter:
         overflow_queue: list[str] = []
 
         for sec in draft.sections:
-            heading = html.escape(str(sec.get("heading", "")).strip())
+            raw_heading = str(sec.get("heading", "")).strip()
+            heading = html.escape(raw_heading)
             if heading:
                 parts.append(
-                    f'<section style="margin:26px 0 12px;border-left:3px solid {amber};padding-left:10px;">'
+                    f'<section style="margin:26px 0 12px;border-left:3px solid {indigo};padding-left:10px;">'
                     f'<span style="font-size:17px;font-weight:700;color:{ink};line-height:1.45;">{heading}</span>'
                     "</section>"
                 )
@@ -98,8 +118,8 @@ class WeChatFormatter:
             # 严格图文交替：每段文字后最多穿插 1 张图，多余槽位进入 overflow_queue 由无图文本块承接
             for p_idx, p_raw in enumerate(paras):
                 parts.append(
-                    f'<p style="margin:0 0 16px;font-size:16px;line-height:1.85;color:{ink};">'
-                    f"{html.escape(p_raw)}</p>"
+                    f'<p style="margin:0 0 16px;font-size:15px;line-height:1.82;color:{ink};">'
+                    f"{_render_inline_bold(p_raw)}</p>"
                 )
                 chosen_slot = ""
                 if p_idx < len(slots) and slots[p_idx] not in used_slots:
@@ -109,7 +129,7 @@ class WeChatFormatter:
                 elif unreferenced_slots:
                     chosen_slot = unreferenced_slots.pop(0)
                 if chosen_slot:
-                    img_html = _render_img_block(chosen_slot)
+                    img_html = _render_img_block(chosen_slot, heading_ctx=raw_heading)
                     if img_html:
                         parts.append(img_html)
 
@@ -124,12 +144,12 @@ class WeChatFormatter:
             if first_rem_html:
                 parts.insert(after_opening_insert_idx, first_rem_html)
 
-        # 自然收尾段落（不挂机械“早茶结论”招牌框，像真人专栏一样流畅收束）
+        # 自然收尾段落（不挂机械“早茶结论”或“编辑点评”招牌框）
         if draft.conclusion:
             parts.append(
                 f'<p style="margin:20px 0 16px;padding-top:14px;border-top:1px solid {border};'
-                f'font-size:16px;line-height:1.85;color:{ink};">'
-                f"{html.escape(draft.conclusion)}</p>"
+                f'font-size:15px;line-height:1.82;color:{ink};">'
+                f"{_render_inline_bold(draft.conclusion)}</p>"
             )
 
         # 若仍有剩余图，置于结尾段之后

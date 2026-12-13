@@ -9,11 +9,12 @@ from typing import Any
 
 from zaocha2.compliance import ComplianceEngine
 from zaocha2.config import AppConfig
+from zaocha2.content_strategy import classify_content_type, extract_reference_links
 from zaocha2.fact_checker import EvidencePack
 from zaocha2.llm_client import GeminiClient
 from zaocha2.topic_engine import TopicCluster
 
-TITLE_STYLES = ["反常识洞察", "利益效率直击", "数据对比", "场景痛点", "行业变局"]
+TITLE_STYLES = ["热点型", "成果型", "反差型", "悬念型", "行业趋势型"]
 
 
 @dataclass
@@ -39,8 +40,8 @@ class EditorialBrief:
     visual_prompts: list[dict[str, str]]
     reused_source_images: list[dict[str, str]] = field(default_factory=list)
     is_special_topic: bool = False
-    target_min_chars: int = 500
-    target_max_chars: int = 800
+    target_min_chars: int = 450
+    target_max_chars: int = 1100
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
@@ -63,7 +64,7 @@ def _visible_title_len(title: str) -> int:
 
 
 class ChiefEditor:
-    """主编策划与 10 选 1 标题竞争器（程序化硬过滤 + 风格多维打分，不盲信 AI 自评）。"""
+    """V3.0 专业 AI 科技媒体主编策划与多方向标题竞争器（程序化硬过滤 + 多维评分，不盲信模型自评）。"""
 
     def __init__(
         self,
@@ -77,16 +78,25 @@ class ChiefEditor:
         ed = config.editorial_style.get("editorial", {})
         self.target_max_len = int(ed.get("title_target_max_chars", 26))
         self.hard_max_len = max(int(ed.get("title_hard_max_chars", 32)), 32)
-        self.special_min_score = float(ed.get("special_topic_min_score", 90.0))
-        self.normal_min_chars = int(ed.get("normal_min_chars", 500))
-        self.normal_max_chars = int(ed.get("normal_max_chars", 800))
-        self.special_max_chars = int(ed.get("special_max_chars", 1200))
+        self.special_min_score = float(ed.get("special_topic_min_score", 88.0))
+        self.normal_min_chars = int(ed.get("normal_min_chars", 450))
+        self.normal_max_chars = int(ed.get("normal_max_chars", 1100))
+        self.special_max_chars = int(ed.get("special_max_chars", 1600))
+        self.min_inline_images = int(ed.get("min_inline_images", 3))
+        self.max_inline_images = int(ed.get("max_inline_images", 8))
 
     BORING_PR_TITLE_RE = re.compile(
-        r"(大升级|重磅升级|正式发布|重磅发布|正式上线|重磅上线|全新发布|推出新旗舰|迎来更新|版本更新|一文看懂|深度解析)"
+        r"(重磅来袭|一文看懂|深度解析|史诗级|震撼发布|震撼上线)"
     )
     BORING_PR_COLON_RE = re.compile(
-        r"^[A-Za-z0-9\u4e00-\u9fff\s\-\.]{1,14}(?:大升级|升级了|正式发布|重磅发布|正式上线|发布|上线|更新)[：:]"
+        r"^[A-Za-z0-9\u4e00-\u9fff\s\-\.]{1,14}(?:大升级|重磅升级|重磅发布|重磅上线)[：:]"
+    )
+    TECH_BRAND_OR_MODEL_RE = re.compile(
+        r"(OpenAI|ChatGPT|GPT-[\d\.]+|Claude|Anthropic|Google|Gemini|DeepMind|"
+        r"DeepSeek|Qwen|千问|通义|阿里|腾讯|混元|字节|豆包|智谱|GLM|Kimi|月之暗面|"
+        r"MiniMax|阶跃|华为|英伟达|NVIDIA|Meta|Llama|Mistral|Ollama|vLLM|Cursor|"
+        r"Windsurf|Codex|Apple|苹果|微软|Microsoft|Hugging\s*Face|GitHub|Sora|Veo|AlphaFold)",
+        re.IGNORECASE,
     )
 
     def score_and_select_titles(
@@ -123,58 +133,46 @@ class ChiefEditor:
             elif clen < 8:
                 reject_reason = f"标题过短({clen}字)，信息量不足"
             elif self.BORING_PR_COLON_RE.search(title):
-                reject_reason = "命中新闻通稿式平庸标题开头（如‘XX大升级：’），缺乏点击欲望"
+                reject_reason = "命中套路化公关标题开头（如‘XX大升级：’），缺乏新闻吸引力"
 
             score = 55.0
             if not reject_reason:
                 utf8_bytes = len(title.encode("utf-8"))
                 if utf8_bytes <= 63:
-                    # 微信草稿箱 API 标题上限为 64 UTF-8 字节（约 21 个纯汉字），<=63 字节可确保微信后台零截断！
-                    score += 12.0
-                if 15 <= clen <= self.target_max_len:
-                    score += 15.0
-                elif 12 <= clen <= self.hard_max_len:
-                    score += 8.0
-                # 1. 具体对比数字/倍数/金钱时间量级 (+10)
+                    # 微信草稿箱 API 标题上限 64 UTF-8 字节，<=63 字节保证零截断
+                    score += 10.0
+                if 13 <= clen <= self.target_max_len:
+                    score += 14.0
+                elif 10 <= clen <= self.hard_max_len:
+                    score += 7.0
+                # 1. 核心企业、产品或可识别模型名称（V3.0 04 优先要素）
+                if self.TECH_BRAND_OR_MODEL_RE.search(title):
+                    score += 10.0
+                # 2. 有价值的性能数字、成本/速度变化或明确量级
                 if re.search(
-                    r"(\d+(?:\.\d+)?[%xX倍万亿小时分钟秒天美元元刀款]|十分之一|四分之一|三分之一|一半|翻三倍|翻倍|八成|九成)",
+                    r"(\d+(?:\.\d+)?[%xX倍万亿GBKMB小时分钟秒美元元刀款]|十分之一|四分之一|三分之一|一半|翻倍|翻三倍)",
                     title,
                 ):
                     score += 10.0
-                # 2. 切身痛点解脱与直接好处动词 (+12)
+                # 3. 明确的新闻动作、成果、行业问题或反差结构
                 if any(
                     k in title
                     for k in (
-                        "不用再", "再也不用", "不用", "终于", "省下", "省掉", "省了",
-                        "不加钱", "免加钱", "一分钱", "硬啃", "熬夜", "返工", "加班",
-                        "歇了", "坐不住", "开窍", "摸透", "白忙", "少花",
+                        "开源", "发布", "上线", "突破", "提速", "降价", "成本", "实测",
+                        "对比", "架构", "推理", "多模态", "智能体", "芯片", "算力",
+                        "为什么", "如何", "背后", "转向", "比", "省", "不用", "？", "：",
                     )
                 ):
-                    score += 12.0
-                # 3. 真实职场/生活高频场景与看客代入感 (+10)
-                if any(
-                    k in title
-                    for k in (
-                        "你", "打工人", "上班", "开会", "会议", "录音", "老板", "客户",
-                        "方案", "PPT", "网页", "合同", "纪要", "会员", "账单", "钱包",
-                    )
-                ):
-                    score += 10.0
-                # 4. 好奇心缺口、反差转折与追问感 (+9) —— 注意不再给平庸冒号“：”加分！
-                if any(
-                    p in title
-                    for p in ("？", "为什么", "凭什么", "到底", "居然", "竟然", "却", "只花", "只要", "比", "差在哪")
-                ):
-                    score += 9.0
-                # 5. 公关播报词重罚 (-24)
+                    score += 8.0
+                # 4. 抑制夸张公关词与滥用感叹号
                 if self.BORING_PR_TITLE_RE.search(title):
-                    score -= 24.0
+                    score -= 22.0
                 if title.count("！") > 1 or title.count("!") > 1:
-                    score -= 12.0
+                    score -= 14.0
                 if style in TITLE_STYLES:
                     score += 3.0
                 if pick_clean and title == pick_clean and not self.BORING_PR_TITLE_RE.search(title):
-                    score += 10.0
+                    score += 8.0
             else:
                 score = 0.0
 
@@ -203,7 +201,7 @@ class ChiefEditor:
             valid = compliant_backup_pool[:3]
 
         if not valid:
-            raise RuntimeError("10个候选标题全部未通过国内合规或反标题党校验，无法成稿")
+            raise RuntimeError("候选标题全部未通过国内合规或准确性校验，无法成稿")
 
         selected = valid[0].title
         backups = [c.title for c in valid[1:3]]
@@ -215,49 +213,40 @@ class ChiefEditor:
         cluster: TopicCluster,
         pack: EvidencePack,
     ) -> EditorialBrief:
+        strategy = classify_content_type(cluster, self.config)
+        ref_links = extract_reference_links(cluster, limit=3)
         is_special = cluster.score_total >= self.special_min_score and len(pack.verified_metrics) >= 4
         max_chars = self.special_max_chars if is_special else self.normal_max_chars
 
         themes_cfg = self.config.editorial_style.get("visual_brand", {}).get("article_visual_themes", {})
-        theme_keys = ", ".join(themes_cfg.keys()) or "editorial_warm_studio"
+        theme_keys = ", ".join(themes_cfg.keys()) or "editorial_clean_tech"
 
         n_src_imgs = len(pack.source_images)
         prompt = (
-            "你是千万级爆款微信公众号《热乎的AI早茶》真人主编。我们的读者是**完全不写代码的普通上班族、老板和大众看客**。\n"
-            "请基于核验证据包输出 JSON 策划方案。策划只有两条最高标准：\n"
-            "① **标题让人滑过微信列表时一眼心动、忍不住立刻点进去看**；\n"
-            "② **正文每一段都围绕『这件事对看客到底有什么实在好处』，放进真实工作与生活场景里，用前后强烈对比讲透彻！**\n\n"
-            "【爆款策划五大铁律】：\n"
-            "1. 10 个高点击欲标题（candidate_titles，严禁公关通稿腔，同时严守国内合规不造假、不用‘震惊/史上最强’等低俗词）：\n"
-            "   - **绝对禁止写平庸通稿标题**！严禁写“XX大升级：…”“XX正式发布：…”“OpenAI推出…”“能听懂微弱声音”这种跟读者无关的功能播报！\n"
-            "   - 每个标题必须自带**【看客痛点场景或真金白银好处】+【强烈反差或悬念钩子】**，让人一看就觉得“这跟我的工作/钱包有关，不点进去亏了”！\n"
-            "   - **极其重要的字数死红线**：微信公众号草稿接口标题硬上限是 **64 UTF-8 字节（即最多 20~21 个汉字）**，超出会被微信截断尾字！每个候选标题必须精炼有力，严格控制在 **15~20 个汉字以内**！\n"
-            "   - 高点击欲好标题范式参考（均 <=20 汉字）：\n"
-            "     * 痛点解脱型：《1小时长会不用硬啃，AI连谁在敷衍都能听出》\n"
-            "     * 省钱算账型：《不加一分钱额度翻3倍，打工人省下大半天活》\n"
-            "     * 悬念切身型：《你手机里的录音转写软件，今天起可以歇了？》\n"
-            "     * 实力反差型：《只花十分之一的钱办大事，最贵AI坐不住了》\n"
-            "   - 付费会员权益严禁写成“白嫖/免费用/白用”（用“不加一分钱/免加钱/自带额度”）；并在 `best_click_title` 字段选出最让人忍不住点开的那 1 个标题。\n"
-            "2. 彻底抛弃实验室冷门演示，全部落进**日常生活与工作真实场景**：\n"
-            "   - 如果官方原文举的是“算网球飞行轨迹”或冷门跑分表，**不准拿来当主菜讲**！必须转化成看客每天亲身经历的场景（比如：开完1小时啰嗦长会整理纪要、回看培训/网课录像、核对客户发来的语音和录屏、赶时间改汇报方案或做展示网页、盘算每月会员费值不值）。\n"
-            "3. 规划 **2~3 个『好处直击』小标题**（每条 6~12 字）：\n"
-            "   - 小标题必须一眼写出**看客能拿到什么好处**（例如：“1小时会议录屏丢给它，不用再扒录音”“做方案网页少返工，花销只有对手十分之一”“老会员一分钱不加，可用次数直接翻三倍”），严禁写抽象功能名！\n"
-            "   - 每个小节的 `key_point` 必须明确写出：**【工作/生活具体场景】+【以前怎么折腾受罪 vs 现在怎么省事省钱的对比】**。\n"
-            "4. 开头钩子（opening_hook <=72字）：第一句直接扎进看客每天上班或生活里最烦的一个真实画面，第二句亮出今天的新变化帮你省掉了什么麻烦。\n"
-            "5. 配图复用优先原则（有原图绝不浪费 API 生图，需补图时每张必须有独立生活/职场画面！）：\n"
-            f"   - 当前证据包 `available_official_images` 中已提取到 {n_src_imgs} 张官方高清原图；只要与内容匹配，必须优先在 `reuse_source_images` 中选用。\n"
-            "   - `chart_specs`：仅当证据包中有 2 个以上可直接对比的具体数字时输出 1 个（slot_id='chart_1'，全用大白话中文标签），否则输出 `[]`。\n"
-            + (
-                "   - `visual_prompts`：当前官方原图已足够覆盖 1 封面 + 6 正文图，请输出空数组 `[]`！\n"
-                if n_src_imgs >= 7
-                else (
-                    f"   - `visual_prompts`：为填补『官方原图({n_src_imgs}张) + 数据图』不足 1 封面 + 6 正文图的缺口，"
-                    "请输出 **1 个 role='cover' 封面 + 6 个各不相同的 role='inline_ai' 正文场景插图**（程序会自动扣除已复用的官方原图与数据图，只对剩余缺口调用生图 API）。"
-                    "每张图的 `caption` 图注必须是一句鲜活的大白话工作/生活对比说明（严禁写‘日常办公示意’这类空洞套话），`prompt_en` 必须描绘具体、温暖、各不重复的真实职场/生活人物场景（零文字、不伪造软件UI）。\n"
-                )
-            )
-            + f"   - 从 [{theme_keys}] 选 1 个视觉主题填入 visual_theme。\n"
-            "6. 输出 JSON 字段：candidate_titles([{title, style}]), best_click_title, angle, visual_theme, opening_hook, "
+            "你是「热乎的AI早茶」微信公众号资深 AI 科技媒体编辑（参考机器之心、量子位、智东西、新智元的专业新闻采编水准，但绝不机械模仿，不设个人IP、个人观察或小编手记栏目）。\n"
+            f"当前识别的新闻类型：【{strategy.label}】（{strategy.content_type}）。\n"
+            f"该类型内容策划重点：{strategy.focus}。\n"
+            f"该类型配图视觉方向：{strategy.visual_guidance}。\n\n"
+            "请基于【一手核验证据包】输出 JSON 策划方案，严格遵守以下 V3.0 创作规范：\n"
+            "1. 标题竞争（candidate_titles）：生成 **6～8 个不同方向**的候选标题，覆盖热点型、成果型、反差型、悬念型、行业趋势型 5 类风格，避免不同文章套用同一种标题句式：\n"
+            "   - 优先包含：核心企业或产品名称、完整或可识别的模型名称、最值得关注的新功能/技术成果、有价值的性能数字/变化或行业问题。\n"
+            "   - 严禁无意义夸张词、未经证实的“全球第一/史上最强/全面碾压”、虚构竞争冲突、堆砌过多生僻术语或滥用感叹号；付费会员权益严禁写成“白嫖/免费用/白用”。\n"
+            "   - 标题长度控制在 14～21 个汉字以内（<=63 UTF-8 字节，防止微信公众号后台截断尾字）；在 `best_click_title` 字段填出最准确且具传播力的首选标题。\n"
+            "2. 开篇策划（opening_hook <=100字）：\n"
+            "   - 必须直接进入新闻主题，让读者在前 100 字内明确知道：发生了什么、谁发布了什么、为什么值得关注。\n"
+            "   - 禁止强行编造生活痛点或无关故事开场，禁用“你是不是还在…/以前我们不得不…/现在只需要…/试想一下…/在这个AI飞速发展的时代…/重磅来袭…”。\n"
+            "3. 正文结构（sections）：\n"
+            f"   - {strategy.structure_hint}。\n"
+            "   - 根据该事件本身的信息密度自主决定 2～4 个小节与小标题，不要每篇都硬塞固定章节数，也不强行套入办公/财务/行政/写代码等无关场景。\n"
+            "   - 保留有价值的技术参数和基准条件，不把全部技术内容强行变成生活比喻；不编造个人体验或客户案例。\n"
+            "4. 差异化视觉配图规划（配图必须帮助读者理解正文，禁止凑数与雷同！）：\n"
+            f"   - 当前证据包 `available_official_images` 已提取 {n_src_imgs} 张官方原图，只要与正文匹配必须优先在 `reuse_source_images` 选用。\n"
+            "   - `chart_specs`：仅当证据包存在 2 个以上可核验的真实对比数据时输出 1 个（slot_id='chart_1'，注明真实来源与测试条件），无真实对比数据时输出 `[]`。\n"
+            f"   - `visual_prompts`：仅补充『官方原图({n_src_imgs}张) + 数据图』之外确有必要且与具体段落高度关联的配图（正文配图总数控制在 {self.min_inline_images}～6 张，优先精而准）。\n"
+            "   - **严禁**：发光芯片、人形机器人、抽象蓝紫赛博科技背景、重复雷同的电脑办公场景、图片内堆砌大段文字、AI伪造测试日志/软件截图/新闻现场。\n"
+            "   - 每张图的 `caption` 简明准确说明图意（不与正文小标题重复），`prompt_en` 必须保证不同图片构图和主体有明显差异。\n"
+            f"   - 从 [{theme_keys}] 选择最契合本篇气质的 1 个填入 `visual_theme`。\n"
+            "5. 输出 JSON 字段：candidate_titles([{title, style}]), best_click_title, angle, visual_theme, opening_hook, "
             "sections([{heading, key_point, image_slot_id}]), takeaway, "
             "reuse_source_images([{slot_id, role, image_id, caption}]), "
             "chart_specs([{slot_id, chart_type, title, subtitle, labels, values, unit, source_name, source_date}]), "
@@ -270,7 +259,7 @@ class ChiefEditor:
             prompt=prompt,
             tier="editorial",
             response_mime_type="application/json",
-            temperature=0.55,
+            temperature=0.5,
         )
         data = json.loads(_strip_json_fences(resp.text))
         selected, backups, evaluated = self.score_and_select_titles(
@@ -388,21 +377,30 @@ class ChiefEditor:
             cover_ai_list = [c_item]
 
         existing_non_ai_inlines = len(reused_inlines) + len(raw_charts)
-        min_ai_needed = max(0, 6 - existing_non_ai_inlines)
+        min_ai_needed = max(0, self.min_inline_images - existing_non_ai_inlines)
         if reused_inlines:
-            # 只要已有官方原图，严格只补齐到 6 张正文图的差额，绝不多调一次付费生图 API
+            # 已有官方原图时严控付费生图：仅补足最低配图缺口，原图已够用则 0 次调用 AI 生图
             max_ai_allowed = min_ai_needed
         else:
-            max_ai_allowed = max(0, 8 - existing_non_ai_inlines)
+            max_ai_allowed = max(min_ai_needed, min(6, self.max_inline_images - existing_non_ai_inlines))
 
         inlines_ai = inlines_ai[:max_ai_allowed]
         while len(inlines_ai) < min_ai_needed:
             idx_fill = len(inlines_ai) + 1
+            sec_hint = ""
+            raw_secs = list(data.get("sections", []))
+            if raw_secs:
+                sec_obj = raw_secs[(idx_fill - 1) % len(raw_secs)]
+                sec_hint = str(sec_obj.get("heading") or sec_obj.get("key_point") or "").strip()
             inlines_ai.append({
                 "slot_id": f"img_extra_{idx_fill}",
                 "role": "inline_ai",
-                "caption": "日常办公与使用场景示意",
-                "prompt_en": f"Warm editorial photography style scene #{idx_fill} showing everyday office worker using modern AI assistant, natural daylight, zero text",
+                "caption": sec_hint or f"{strategy.label}关键细节图解",
+                "prompt_en": (
+                    f"Distinct tech journalism editorial illustration #{idx_fill} for {strategy.content_type} "
+                    f"about {pack.topic_title}, illustrating {sec_hint or strategy.label}, "
+                    "clean architectural geometry and natural daylight, zero text, no glowing chips, no humanoid robots"
+                ),
             })
 
         normalized_vps: list[dict[str, str]] = []
@@ -416,7 +414,7 @@ class ChiefEditor:
             normalized_vps.append({
                 "slot_id": sid,
                 "role": role,
-                "caption": str(vp.get("caption") or "AI生成概念插图").strip(),
+                "caption": str(vp.get("caption") or "").strip(),
                 "prompt_en": p_en,
             })
 
@@ -435,6 +433,13 @@ class ChiefEditor:
             target_min_chars=self.normal_min_chars,
             target_max_chars=max_chars,
             metadata={
+                "spec_version": "3.0",
+                "content_type": strategy.content_type,
+                "content_type_label": strategy.label,
+                "content_strategy_focus": strategy.focus,
+                "structure_hint": strategy.structure_hint,
+                "ending_hint": strategy.ending_hint,
+                "reference_links": ref_links,
                 "visual_theme": chosen_theme_key,
                 "reused_official_images_count": len(reused_all),
                 "ai_generated_images_planned": len(normalized_vps),

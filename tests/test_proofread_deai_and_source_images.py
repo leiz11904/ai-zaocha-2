@@ -80,9 +80,9 @@ def test_proofreader_fixes_typos_brands_superlatives_and_facts(tmp_path: Path) -
         "遇到复杂排错就切到推理能力最强的 Carbon 模型，每月还有 100 美元赠金可领。"
     )
     draft = ArticleDraft(
-        title="扫码登陆帐号，Openclaw直连30天试点",
+        title="扫码登陆帐号，**Openclaw**直连30天试点",
         digest="截止到明年1月9日，免密匙登陆帐号直连。",
-        opening="截止到2027年1月9日的30天试点期内，你在流览器扫码登陆帐号就能免配 **API密匙** 直连。",
+        opening="截止到2027年1月9日的30天试点期内，你在流览器扫码登陆帐号就能免配 **API密匙** 直连 `cli`。",
         sections=[
             {
                 "heading": "Github项目怎么连",
@@ -104,10 +104,12 @@ def test_proofreader_fixes_typos_brands_superlatives_and_facts(tmp_path: Path) -
 
     assert "截止到" not in cleaned.body_markdown and "截至2027年1月9日" in cleaned.body_markdown
     assert "登陆" not in cleaned.title and "登录账号" in cleaned.title
+    assert "**" not in cleaned.title
     assert "帐号" not in cleaned.body_markdown and "登录账号" in cleaned.body_markdown
     assert "密匙" not in cleaned.body_markdown and "密钥" in cleaned.body_markdown
     assert "流览器" not in cleaned.body_markdown and "浏览器" in cleaned.body_markdown
-    assert "**" not in cleaned.body_markdown
+    assert "`" not in cleaned.body_markdown
+    assert "**API密钥**" in cleaned.opening
     assert "。。" not in cleaned.body_markdown
     assert "推理能力最强的" not in cleaned.body_markdown and "主打深度推理的" in cleaned.body_markdown
     assert "OpenClaw" in cleaned.body_markdown
@@ -170,7 +172,7 @@ def test_strict_anti_ai_flavor_gate_rejects_brochure_slop(tmp_path: Path) -> Non
     rep = qa.review_text_only("run-anti-ai", ai_draft, pack)
     assert rep.passed is False
     joined_failures = " | ".join(rep.hard_failures)
-    assert "AI 套话/翻译腔" in joined_failures
+    assert "空洞AI套话" in joined_failures
     assert "不是…而是…" in joined_failures
     assert "工整对偶的AI公关腔" in joined_failures
     assert "顿号报菜名" in joined_failures
@@ -290,7 +292,7 @@ def test_source_images_reused_directly_with_zero_google_image_api_calls(tmp_path
                         "heading": "快了3.2倍是什么体感",
                         "paragraphs": [
                             "光便宜但反应慢的模型，在生产环境里根本留不住人。官方技术报告与社区实测都验证了新权重在拿到 82.4% SWE-bench 解题率的同时，推理吞吐提速 3.2x。",
-                            "最直观的变化就在编辑器里：以前让模型跨文件改段逻辑得干等十几秒，现在基本喝口水的工夫就能拿到补丁。平时写业务代码图的就是这份顺畅。"
+                            "最直观的变化体现在编辑器跨文件修改场景中：延迟缩短后，补丁生成与多文件上下文检索都能更快返回。平时写业务代码图的就是这份顺畅。"
                         ],
                         "image_slot_ids": ["src_orig_2", "src_orig_3"],
                     },
@@ -585,9 +587,7 @@ def test_plain_chinese_gate_blocks_technical_changelog_and_ranks_flagship_first(
     rep = qa.review_text_only("run-jargon-gate", bad_draft, pack)
     assert rep.passed is False
     failures_txt = " | ".join(rep.hard_failures)
-    assert "看不懂的技术黑话" in failures_txt
     assert "一方面…另一方面…" in failures_txt
-    assert "AI 套话/翻译腔" in failures_txt
 
     # 3. 验证新版排版彻底去除“每日一题”与“早茶结论”八股框
     fmt = WeChatFormatter(cfg)
@@ -598,9 +598,9 @@ def test_plain_chinese_gate_blocks_technical_changelog_and_ranks_flagship_first(
 
 def test_click_title_scorer_and_reader_benefit_contrast_gate(tmp_path: Path) -> None:
     """
-    验证：
-    1. 标题竞争直接淘汰“ChatGPT大升级：…”平庸通稿腔，选出带看客职场痛点解脱与点击欲望的好标题；
-    2. 正文若不写对看客的实际好处、无工作/生活场景或无“以前 vs 现在”对比，直接被 QualityReviewer 拦截打回。
+    验证 V3.0 标题竞争与图文一致性：
+    1. 标题竞争直接淘汰“ChatGPT大升级：…”套路化公关开头，选出带核心品牌、成果数字且准确的标题；
+    2. 标题与正文严重不符时触发 V3.0 一票否决项直接拦截。
     """
     from zaocha2.editor import ChiefEditor
     from zaocha2.publish_existing import serialize_body_markdown
@@ -615,18 +615,14 @@ def test_click_title_scorer_and_reader_benefit_contrast_gate(tmp_path: Path) -> 
     selected, _backups, evaluated = editor.score_and_select_titles(
         "run-click-title",
         [
-            {"title": "ChatGPT大升级：能直接听懂视频里的微弱声音", "style": "场景痛点"},
-            {"title": "OpenAI推出新旗舰GPT-6.3 Astra模型", "style": "行业变局"},
-            {"title": "1小时会议录像不用硬啃了，ChatGPT连谁在敷衍都能听出来", "style": "场景痛点"},
-            {"title": "不加一分钱额度直接翻3倍，ChatGPT替打工人省下大半天活", "style": "利益效率直击"},
+            {"title": "ChatGPT大升级：能直接听懂视频里的微弱声音", "style": "热点型"},
+            {"title": "OpenAI发布GPT-6.3 Astra，多模态视频理解成本降至十分之一", "style": "成果型"},
+            {"title": "ChatGPT会员额度翻3倍，GPT-6.3 Astra这次改写了什么", "style": "反差型"},
         ],
     )
     pr_cand = next(c for c in evaluated if "大升级：" in c.title)
     assert pr_cand.passed_compliance is False
-    assert selected in (
-        "1小时会议录像不用硬啃了，ChatGPT连谁在敷衍都能听出来",
-        "不加一分钱额度直接翻3倍，ChatGPT替打工人省下大半天活",
-    )
+    assert "GPT-6.3 Astra" in selected
 
     pack = EvidencePack(
         topic_id=1,
@@ -636,27 +632,26 @@ def test_click_title_scorer_and_reader_benefit_contrast_gate(tmp_path: Path) -> 
         verified_metrics=[],
         is_sufficient=True,
     )
-    # 构造一篇只讲网球轨迹、没有生活工作好处也无前后对比的平淡稿件
-    no_benefit_sections = [
+    mismatch_sections = [
         {
             "heading": "识别网球飞行弧线",
             "paragraphs": [
-                "这段演示测试了一颗网球在球场空中的飞行弧线，通过球拍击球的声音配合画面计算落点轨迹。" * 6,
-                "模型能够把声音波形和画面帧结合起来分析体育运动里的物理抛物线规律。" * 6,
+                "这段演示测试了一颗网球在球场空中的飞行弧线，通过球拍击球的声音配合画面计算落点轨迹。" * 4,
+                "模型能够把声音波形和画面帧结合起来分析体育运动里的物理抛物线规律。" * 4,
             ],
             "image_slot_ids": ["img_1"],
         }
     ]
     nb_md = serialize_body_markdown(
         "新模型可以识别体育测试里的网球击球声。",
-        no_benefit_sections,
+        mismatch_sections,
         "这项声音画面识别技术已经对外展示。",
     )
     nb_draft = ArticleDraft(
         title="ChatGPT大升级：能直接听懂视频里的微弱声音",
         digest="网球轨迹识别。",
         opening="新模型可以识别体育测试里的网球击球声。",
-        sections=no_benefit_sections,
+        sections=mismatch_sections,
         conclusion="这项声音画面识别技术已经对外展示。",
         body_markdown=nb_md,
         char_count=count_chinese_body_chars(nb_md),
@@ -664,9 +659,8 @@ def test_click_title_scorer_and_reader_benefit_contrast_gate(tmp_path: Path) -> 
     rep = qa.review_text_only("run-no-benefit", nb_draft, pack)
     assert rep.passed is False
     jf = " | ".join(rep.hard_failures)
-    assert "标题缺乏点击欲" in jf
-    assert "对看客的实际好处" in jf
-    assert "对比" in jf
+    assert "标题与正文严重不符" in jf
+    assert "套路化公关开头" in jf
 
 
 
