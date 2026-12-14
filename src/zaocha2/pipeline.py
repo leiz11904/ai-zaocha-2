@@ -271,6 +271,16 @@ class ProductionPipeline:
             run_id, "PLANNED", peak_rss_mb=get_memory_snapshot().hwm_mb,
             checkpoint_update={"selected_title": brief.selected_title},
         )
+        self.notifier.send_stage_update(
+            f"[1/4] 选题锁定：{brief.selected_title[:24]}",
+            (
+                f"### ☕ 热乎的AI早茶（{r_date}）实时进度 1/4\n"
+                f"- **内容类型**：{brief.metadata.get('content_type_label', '科技资讯')}\n"
+                f"- **拟定主标题**：{brief.selected_title}\n"
+                f"- **一手证据**：核验原文 `{len(pack.verified_claims)}` 段 | 可复用官方原图 `{len(pack.source_images)}` 张\n"
+                f"- **下一步**：正在执行 V3.0 写作、错别字与事实审校..."
+            ),
+        )
 
         # Stage 6 (先文字后生图！): 短文创作 + 独立错别字/事实/去AI味审校 + 纯文本硬质检
         logger.info("[阶段 4/5] 主标题选定《%s》，正在创作真人质感短文并执行错别字/事实/去AI味审校...", brief.selected_title)
@@ -371,6 +381,15 @@ class ProductionPipeline:
             )
 
         self.db.update_run_stage(run_id, "DRAFTED", peak_rss_mb=mem.hwm_mb)
+        self.notifier.send_stage_update(
+            f"[2/4] 文字审校通过（{text_qa.format_compliance_score:.0f}分）",
+            (
+                f"### ✍️ 热乎的AI早茶（{r_date}）实时进度 2/4\n"
+                f"- **定稿标题**：{draft.title}\n"
+                f"- **正文字数**：`{draft.char_count}` 字 | **V3.0 文字审核分**：`{text_qa.format_compliance_score:.1f}`\n"
+                f"- **下一步**：正在生成配图（复用官方原图 `{len(brief.reused_source_images)}` 张 + AI 补图 `{len(brief.visual_prompts)}` 张）..."
+            ),
+        )
 
         # Stage 7-8 (优先直接复用对应官方原图，仅对剩余缺口调用 Nano Banana + 真实数据图表)
         official_assets: list[VisualAsset] = materialize_reused_source_assets(
@@ -425,6 +444,17 @@ class ProductionPipeline:
             )
 
         # 保存自包含高清手机端预览 HTML + 高清手机端长截图 PNG + 完整多页 PDF + 交付报告包
+        inline_cnt = sum(1 for a in all_assets if a.asset_role != "cover")
+        self.notifier.send_stage_update(
+            f"[3/4] 配图与终审通过（{qa_report.score:.1f}分）",
+            (
+                f"### 🎨 热乎的AI早茶（{r_date}）实时进度 3/4\n"
+                f"- **标题**：{draft.title}\n"
+                f"- **规格**：`{draft.char_count}` 字 | 封面 1 张 + 正文配图 `{inline_cnt}` 张\n"
+                f"- **V3.0 终审总分**：`{qa_report.score:.1f} / 100`\n"
+                f"- **下一步**：正在上传微信公众号素材并写入草稿箱..."
+            ),
+        )
         import resource
         from zaocha2.disk_guard import collect_resource_report
 

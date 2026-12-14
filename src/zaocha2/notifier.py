@@ -363,17 +363,74 @@ class OpenClawNotifier:
             f"成本与资源：本次 ${run_cost_usd:.4f} | 本月累计 ${month_cost_usd:.4f}/$50 | 峰值内存 {peak_rss_mb:.1f}MB"
         )
 
-    def send(self, text: str) -> NotifyResult:
+    def _send_pushplus(
+        self,
+        title: str,
+        content: str,
+        *,
+        template: str = "markdown",
+    ) -> NotifyResult:
+        token = self.config.secrets.pushplus_token
+        if _is_placeholder(token):
+            return NotifyResult(sent=False, channel="pushplus_unconfigured", message=content, detail="PUSHPLUS_TOKEN 未配置")
+        safe_title = (title or "热乎的AI早茶 通知").strip()[:60]
+        payload = {
+            "token": token,
+            "title": safe_title,
+            "content": content,
+            "template": template,
+        }
+        try:
+            with httpx.Client(timeout=10.0) as client:
+                resp = client.post("https://www.pushplus.plus/send", json=payload)
+                resp.raise_for_status()
+                body = resp.json()
+            code = body.get("code")
+            if code == 200:
+                logger.info("PushPlus 个人微信秒推已送达 (title=%s)", safe_title)
+                return NotifyResult(
+                    sent=True,
+                    channel="pushplus",
+                    message=content,
+                    detail=f"code=200 msg={body.get('msg', 'ok')}",
+                )
+            err_msg = f"PushPlus 返回非200: code={code} msg={body.get('msg', '')}"
+            logger.warning("%s", err_msg)
+            return NotifyResult(sent=False, channel="pushplus_failed", message=content, detail=err_msg)
+        except Exception as exc:  # noqa: BLE001
+            err_msg = f"PushPlus 请求异常: {type(exc).__name__}: {exc}"
+            logger.warning("%s", err_msg)
+            return NotifyResult(sent=False, channel="pushplus_failed", message=content, detail=err_msg)
+
+    def send_stage_update(self, stage_title: str, detail_md: str) -> NotifyResult:
+        """分阶段实时推送到个人微信（仅走秒级 HTTP 通道 PushPlus，绝不阻塞主流程）。"""
         if self.dry_run:
-            logger.info("[DRY-RUN] OpenClaw 微信通知已生成（%d字），未外发", len(text))
+            logger.info("[DRY-RUN] 阶段进度通知已记录: %s", stage_title)
+            return NotifyResult(sent=False, channel="dry_run_stage", message=detail_md, detail="dry_run enabled")
+        if _is_placeholder(self.config.secrets.pushplus_token):
+            return NotifyResult(sent=False, channel="stage_skipped", message=detail_md, detail="no fast push channel")
+        return self._send_pushplus(stage_title, detail_md, template="markdown")
+
+    def send(self, text: str, *, title: str = "") -> NotifyResult:
+        if self.dry_run:
+            logger.info("[DRY-RUN] 微信通知已生成（%d字），未外发", len(text))
             return NotifyResult(sent=False, channel="dry_run", message=text, detail="dry_run enabled")
 
-        # 1. 优先复用宿主机 OpenClaw 2026.12+ 官方 CLI（支持显式环境变量或只读自动发现个人微信路由）
+        # 0. 优先走 PushPlus 秒级个人微信推送（<1s 送达、0 常驻内存、永无 context-token 过期）
+        cli_errors: list[str] = []
+        if not _is_placeholder(self.config.secrets.pushplus_token):
+            first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "热乎的AI早茶 通知")
+            pp_title = title or first_line
+            pp_res = self._send_pushplus(pp_title, text, template="txt")
+            if pp_res.sent:
+                return pp_res
+            cli_errors.append(pp_res.detail)
+
+        # 1. 兜底复用宿主机 OpenClaw 2026.12+ 官方 CLI（支持显式环境变量或只读自动发现个人微信路由）
         openclaw_bin = _find_openclaw_binary()
         routes = discover_openclaw_wechat_routes(
             self.config.secrets, openclaw_dir=self.openclaw_dir
         )
-        cli_errors: list[str] = []
 
         if openclaw_bin and routes:
             import uuid

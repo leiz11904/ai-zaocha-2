@@ -89,6 +89,7 @@ class SecretsConfig:
     openclaw_target: str = ""
     openclaw_webhook_url: str = ""
     openclaw_webhook_token: str = ""
+    pushplus_token: str = ""
 
     @classmethod
     def from_env(cls) -> "SecretsConfig":
@@ -101,6 +102,7 @@ class SecretsConfig:
             openclaw_target=os.environ.get("OPENCLAW_WECHAT_TARGET", "").strip(),
             openclaw_webhook_url=os.environ.get("OPENCLAW_WEBHOOK_URL", "").strip(),
             openclaw_webhook_token=os.environ.get("OPENCLAW_WEBHOOK_TOKEN", "").strip(),
+            pushplus_token=os.environ.get("PUSHPLUS_TOKEN", "").strip(),
         )
 
     def non_empty_values(self) -> list[str]:
@@ -110,6 +112,7 @@ class SecretsConfig:
                 self.gemini_api_key,
                 self.wechat_appsecret,
                 self.openclaw_webhook_token,
+                self.pushplus_token,
             )
             if v
         ]

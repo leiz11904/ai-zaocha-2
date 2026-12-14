@@ -527,3 +527,53 @@ def test_v3_multi_topic_end_to_end_pipeline_regression(tmp_path: Path) -> None:
         assert dr["content_type"] == expected_ctype
         assert dr["qa_veto_failures"] == []
         assert sum(dr["qa_rubric_breakdown"].values()) >= 85.0
+
+
+def test_pushplus_priority_stage_push_and_secret_masking(tmp_path: Path, monkeypatch) -> None:
+    """验证 PushPlus 秒级微信推送优先于 OpenClaw、支持分阶段进度推送且 Token 严格脱敏。"""
+    import httpx
+    from zaocha2.config import SecretMaskingFilter
+    from zaocha2.notifier import OpenClawNotifier
+
+    fake_tok = "fake_pushplus_token_9876543210abcdef"
+    monkeypatch.setenv("PUSHPLUS_TOKEN", fake_tok)
+    cfg = AppConfig.load(data_dir=tmp_path)
+    assert cfg.secrets.pushplus_token == fake_tok
+    assert fake_tok in cfg.secrets.non_empty_values()
+
+    filt = SecretMaskingFilter(extra_secrets=cfg.secrets.non_empty_values())
+    assert fake_tok not in filt._mask(f"sending with {fake_tok}")
+
+    sent_payloads: list[dict] = []
+
+    class _FakeResp:
+        status_code = 200
+        def raise_for_status(self) -> None:
+            return None
+        def json(self) -> dict:
+            return {"code": 200, "msg": "请求成功"}
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def post(self, url: str, json: dict):
+            sent_payloads.append({"url": url, "json": json})
+            return _FakeResp()
+
+    monkeypatch.setattr(httpx, "Client", _FakeClient)
+
+    notifier = OpenClawNotifier(cfg, dry_run=False)
+    r_stage = notifier.send_stage_update("[1/4] 选题锁定", "### 进度 1/4")
+    assert r_stage.sent is True and r_stage.channel == "pushplus"
+
+    r_final = notifier.send("☕【热乎的AI早茶】草稿已入库\n主标题：测试标题")
+    assert r_final.sent is True and r_final.channel == "pushplus"
+    assert len(sent_payloads) == 2
+    assert sent_payloads[0]["url"] == "https://www.pushplus.plus/send"
+    assert sent_payloads[0]["json"]["template"] == "markdown"
+    assert sent_payloads[1]["json"]["template"] == "txt"
+
