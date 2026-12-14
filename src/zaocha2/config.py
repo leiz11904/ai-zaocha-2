@@ -90,6 +90,7 @@ class SecretsConfig:
     openclaw_webhook_url: str = ""
     openclaw_webhook_token: str = ""
     pushplus_token: str = ""
+    serverchan_sendkey: str = ""
 
     @classmethod
     def from_env(cls) -> "SecretsConfig":
@@ -103,6 +104,7 @@ class SecretsConfig:
             openclaw_webhook_url=os.environ.get("OPENCLAW_WEBHOOK_URL", "").strip(),
             openclaw_webhook_token=os.environ.get("OPENCLAW_WEBHOOK_TOKEN", "").strip(),
             pushplus_token=os.environ.get("PUSHPLUS_TOKEN", "").strip(),
+            serverchan_sendkey=os.environ.get("SERVERCHAN_SENDKEY", "").strip(),
         )
 
     def non_empty_values(self) -> list[str]:
@@ -113,6 +115,7 @@ class SecretsConfig:
                 self.wechat_appsecret,
                 self.openclaw_webhook_token,
                 self.pushplus_token,
+                self.serverchan_sendkey,
             )
             if v
         ]

@@ -577,3 +577,45 @@ def test_pushplus_priority_stage_push_and_secret_masking(tmp_path: Path, monkeyp
     assert sent_payloads[0]["json"]["template"] == "markdown"
     assert sent_payloads[1]["json"]["template"] == "txt"
 
+    # 验证 Server酱（Turbo 与 SC3）优先级高于 PushPlus 且 SendKey 严格脱敏
+    sc_calls: list[dict] = []
+
+    class _FakeSCResp:
+        status_code = 200
+        def raise_for_status(self) -> None:
+            return None
+        def json(self) -> dict:
+            return {"code": 0, "message": "success"}
+
+    class _FakeSCClient:
+        def __init__(self, *args, **kwargs):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def post(self, url: str, data: dict | None = None, json: dict | None = None):
+            sc_calls.append({"url": url, "data": data, "json": json})
+            return _FakeSCResp()
+
+    monkeypatch.setattr(httpx, "Client", _FakeSCClient)
+    fake_sc_key = "SCT999888testsendkey"
+    monkeypatch.setenv("SERVERCHAN_SENDKEY", fake_sc_key)
+    cfg2 = AppConfig.load(data_dir=tmp_path)
+    assert fake_sc_key in cfg2.secrets.non_empty_values()
+    filt2 = SecretMaskingFilter(extra_secrets=cfg2.secrets.non_empty_values())
+    assert fake_sc_key not in filt2._mask(f"url={fake_sc_key}")
+
+    notifier2 = OpenClawNotifier(cfg2, dry_run=False)
+    r_sc = notifier2.send_stage_update("[1/4] 选题锁定", "### 进度 1/4")
+    assert r_sc.sent is True and r_sc.channel == "serverchan"
+    assert sc_calls[0]["url"] == f"https://sctapi.ftqq.com/{fake_sc_key}.send"
+
+    # 验证 Server酱³ (sctp{uid}t...) 路由
+    fake_sc3_key = "sctp12345tABCDE"
+    monkeypatch.setenv("SERVERCHAN_SENDKEY", fake_sc3_key)
+    cfg3 = AppConfig.load(data_dir=tmp_path)
+    r_sc3 = OpenClawNotifier(cfg3, dry_run=False).send("☕【热乎的AI早茶】草稿已入库")
+    assert r_sc3.sent is True and r_sc3.channel == "serverchan"
+    assert sc_calls[1]["url"] == f"https://12345.push.ft07.com/send/{fake_sc3_key}.send"
+

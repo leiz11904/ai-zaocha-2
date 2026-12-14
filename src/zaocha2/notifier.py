@@ -363,6 +363,44 @@ class OpenClawNotifier:
             f"成本与资源：本次 ${run_cost_usd:.4f} | 本月累计 ${month_cost_usd:.4f}/$50 | 峰值内存 {peak_rss_mb:.1f}MB"
         )
 
+    def _send_serverchan(
+        self,
+        title: str,
+        desp: str,
+    ) -> NotifyResult:
+        sendkey = self.config.secrets.serverchan_sendkey
+        if _is_placeholder(sendkey):
+            return NotifyResult(sent=False, channel="serverchan_unconfigured", message=desp, detail="SERVERCHAN_SENDKEY 未配置")
+        safe_title = (title or "热乎的AI早茶 通知").strip()[:32]
+        # 自动兼容 Server酱³ (sctp{uid}t...) 与 Server酱 Turbo (SCT...)
+        m_sc3 = re.match(r"^sctp(\d+)t", sendkey, re.IGNORECASE)
+        if m_sc3:
+            uid = m_sc3.group(1)
+            url = f"https://{uid}.push.ft07.com/send/{sendkey}.send"
+        else:
+            url = f"https://sctapi.ftqq.com/{sendkey}.send"
+        try:
+            with httpx.Client(timeout=10.0) as client:
+                resp = client.post(url, data={"title": safe_title, "desp": desp})
+                resp.raise_for_status()
+                body = resp.json()
+            code = body.get("code")
+            if code == 0:
+                logger.info("Server酱 个人微信秒推已送达 (title=%s)", safe_title)
+                return NotifyResult(
+                    sent=True,
+                    channel="serverchan",
+                    message=desp,
+                    detail=f"code=0 msg={body.get('message', 'ok')}",
+                )
+            err_msg = f"Server酱 返回非0: code={code} msg={body.get('message', body.get('info', ''))}"
+            logger.warning("%s", err_msg)
+            return NotifyResult(sent=False, channel="serverchan_failed", message=desp, detail=err_msg)
+        except Exception as exc:  # noqa: BLE001
+            err_msg = f"Server酱 请求异常: {type(exc).__name__}: {exc}"
+            logger.warning("%s", err_msg)
+            return NotifyResult(sent=False, channel="serverchan_failed", message=desp, detail=err_msg)
+
     def _send_pushplus(
         self,
         title: str,
@@ -403,25 +441,36 @@ class OpenClawNotifier:
             return NotifyResult(sent=False, channel="pushplus_failed", message=content, detail=err_msg)
 
     def send_stage_update(self, stage_title: str, detail_md: str) -> NotifyResult:
-        """分阶段实时推送到个人微信（仅走秒级 HTTP 通道 PushPlus，绝不阻塞主流程）。"""
+        """分阶段实时推送到个人微信（优先 Server酱，其次 PushPlus，绝不阻塞主流程）。"""
         if self.dry_run:
             logger.info("[DRY-RUN] 阶段进度通知已记录: %s", stage_title)
             return NotifyResult(sent=False, channel="dry_run_stage", message=detail_md, detail="dry_run enabled")
-        if _is_placeholder(self.config.secrets.pushplus_token):
-            return NotifyResult(sent=False, channel="stage_skipped", message=detail_md, detail="no fast push channel")
-        return self._send_pushplus(stage_title, detail_md, template="markdown")
+        if not _is_placeholder(self.config.secrets.serverchan_sendkey):
+            return self._send_serverchan(stage_title, detail_md)
+        if not _is_placeholder(self.config.secrets.pushplus_token):
+            return self._send_pushplus(stage_title, detail_md, template="markdown")
+        return NotifyResult(sent=False, channel="stage_skipped", message=detail_md, detail="no fast push channel")
 
     def send(self, text: str, *, title: str = "") -> NotifyResult:
         if self.dry_run:
             logger.info("[DRY-RUN] 微信通知已生成（%d字），未外发", len(text))
             return NotifyResult(sent=False, channel="dry_run", message=text, detail="dry_run enabled")
 
-        # 0. 优先走 PushPlus 秒级个人微信推送（<1s 送达、0 常驻内存、永无 context-token 过期）
+        # 0. 优先走 Server酱 / PushPlus 秒级个人微信推送（<1s 送达、0 常驻内存、永无 context-token 过期）
         cli_errors: list[str] = []
+        first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "热乎的AI早茶 通知")
+        msg_title = title or first_line
+
+        if not _is_placeholder(self.config.secrets.serverchan_sendkey):
+            # Server酱支持 Markdown，将换行转为双换行以便手机微信清晰分段
+            md_body = text.replace("\n", "\n\n")
+            sc_res = self._send_serverchan(msg_title, md_body)
+            if sc_res.sent:
+                return sc_res
+            cli_errors.append(sc_res.detail)
+
         if not _is_placeholder(self.config.secrets.pushplus_token):
-            first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "热乎的AI早茶 通知")
-            pp_title = title or first_line
-            pp_res = self._send_pushplus(pp_title, text, template="txt")
+            pp_res = self._send_pushplus(msg_title, text, template="txt")
             if pp_res.sent:
                 return pp_res
             cli_errors.append(pp_res.detail)
