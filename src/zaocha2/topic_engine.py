@@ -366,23 +366,89 @@ class TopicEngine:
         total = max(0.0, min(100.0, round(numeric_sum, 2)))
         return total, breakdown
 
+    @staticmethod
+    def _normalize_url(url: str) -> str:
+        u = (url or "").strip().lower()
+        u = re.sub(r"^https?://", "", u)
+        u = re.sub(r"[?#].*$", "", u)
+        return u.rstrip("/")
+
+    @staticmethod
+    def _extract_versioned_model_ids(text: str) -> set[str]:
+        """提取带版本号/规格的具体模型或产品标识（如 qwen4-35b-a3b、gpt-6.3、deepseek-v4.1），防止跨天换标题或混聚重复报道。"""
+        low = (text or "").lower()
+        pat = re.compile(
+            r"(?:^|[^a-z0-9])"
+            r"((?:qwen|deepseek|gpt|claude|gemini|llama|glm|minimax|kimi|mistral|gemma|phi|hunyuan|step|internvl|grok|sora|veo|wan|flux|ollama)"
+            r"[\s\-_]*[a-z]?\d+(?:\.\d+)?(?:-[a-z0-9]+)*)"
+            r"(?=$|[^a-z0-9])"
+        )
+        found: set[str] = set()
+        for m in pat.finditer(low):
+            norm = re.sub(r"[\s_]+", "-", m.group(1).strip())
+            if len(norm) >= 4:
+                found.add(norm)
+        return found
+
     def _check_30d_dedup(
         self,
         title: str,
         entity_fingerprint: str,
         combined_text: str,
         recent_topics: list[dict[str, Any]],
+        *,
+        source_urls: list[str] | None = None,
     ) -> tuple[str, str]:
         cand_ents = set(e for e in entity_fingerprint.split(",") if e)
         cand_vec = _tokenize(f"{title} {combined_text[:300]}")
         lower_text = f"{title} {combined_text}".lower()
+        cand_urls = {self._normalize_url(u) for u in (source_urls or []) if u}
+        primary_url = self._normalize_url(source_urls[0]) if source_urls else ""
+        cand_primary_models = self._extract_versioned_model_ids(f"{title} {primary_url}")
 
         for old in recent_topics:
             old_ents = set(e for e in str(old.get("entity_fingerprint", "")).split(",") if e)
             old_title = str(old.get("title", ""))
-            old_facts = " ".join(json.loads(old.get("key_facts_json") or "[]"))
+            old_facts_list = json.loads(old.get("key_facts_json") or "[]")
+            old_facts = " ".join(str(x) for x in old_facts_list)
+            old_lower = f"{old_title} {old_facts}".lower()
             old_vec = _tokenize(f"{old_title} {old_facts}")
 
+            # 1. 精确 URL 去重：同一官方页 / Hugging Face 模型页 / GitHub 仓库 30 天内严禁重复报道
+            old_urls: set[str] = set()
+            for item in old_facts_list:
+                s_item = str(item).strip()
+                if s_item.startswith("URL:"):
+                    old_urls.add(self._normalize_url(s_item[4:]))
+                for u_hit in re.findall(r"https?://[^\s\"'<>]+", s_item):
+                    old_urls.add(self._normalize_url(u_hit))
+            if primary_url and primary_url in old_urls:
+                return (
+                    "DUPLICATE_BLOCKED",
+                    f"命中30天精确信源去重：主链接({primary_url})已在历史选题《{old_title[:24]}》报道过",
+                )
+
+            # 2. 精确模型/版本标识去重（如 Qwen4-35B-A3B、GPT-6.3）：即使聚类混入其他条目稀释了 entity_fingerprint 也能精准拦截
+            old_models = self._extract_versioned_model_ids(f"{old_title} {old_facts}")
+            shared_models = cand_primary_models & old_models
+            if shared_models:
+                same_any_url = bool(cand_urls & old_urls)
+                new_progress_signals = [
+                    kw
+                    for kw in SUBSTANTIVE_PROGRESS_KEYWORDS
+                    if kw in lower_text and kw not in old_lower
+                ]
+                if not same_any_url and len(new_progress_signals) >= 2:
+                    return (
+                        "PASS_SUBSTANTIVE_UPDATE",
+                        f"与近30天历史选题《{old_title[:24]}》涉及同一模型({', '.join(sorted(shared_models)[:2])})，但有全新信源与实质性进展: {', '.join(new_progress_signals[:3])}",
+                    )
+                return (
+                    "DUPLICATE_BLOCKED",
+                    f"命中30天同模型去重：核心模型({', '.join(sorted(shared_models)[:2])})已在历史选题《{old_title[:24]}》报道过",
+                )
+
+            # 3. 实体指纹 Jaccard + 文本余弦相似度去重
             ent_overlap = len(cand_ents & old_ents)
             ent_jaccard = (
                 ent_overlap / len(cand_ents | old_ents)
@@ -392,7 +458,6 @@ class TopicEngine:
             text_sim = _cosine_sim(cand_vec, old_vec)
 
             if ent_jaccard >= 0.5 or (ent_overlap >= 1 and min(len(cand_ents), len(old_ents)) == 1) or text_sim >= 0.45:
-                old_lower = f"{old_title} {old_facts}".lower()
                 new_progress_signals = [
                     kw
                     for kw in SUBSTANTIVE_PROGRESS_KEYWORDS
@@ -443,7 +508,11 @@ class TopicEngine:
 
             score_total, breakdown = self._score_cluster(group_sorted, now, feedbacks)
             dedup_status, dedup_reason = self._check_30d_dedup(
-                rep_title, entity_fp, combined_text, recent_topics
+                rep_title,
+                entity_fp,
+                combined_text,
+                recent_topics,
+                source_urls=[it.source_url for it in group_sorted if it.source_url],
             )
             ranked.append(
                 TopicCluster(

@@ -619,3 +619,57 @@ def test_pushplus_priority_stage_push_and_secret_masking(tmp_path: Path, monkeyp
     assert r_sc3.sent is True and r_sc3.channel == "serverchan"
     assert sc_calls[1]["url"] == f"https://12345.push.ft07.com/send/{fake_sc3_key}.send"
 
+
+def test_30d_dedup_blocks_same_model_or_url_even_when_diluted_by_cluster(tmp_path: Path) -> None:
+    """复现 12-13 与 12-15 重复报道 Qwen4-35B-A3B 的缺陷，验证同模型标识与同信源 URL 必须被 30 天去重拦截。"""
+    from zaocha2.collector import RawItem
+    from zaocha2.topic_engine import TopicEngine
+
+    cfg = AppConfig.load(data_dir=tmp_path)
+    db = Database(cfg.db_path)
+    now = datetime.now(timezone.utc)
+
+    # 模拟 12-13 已发布 Qwen4-35B-A3B（中文标题 + 仅 3 个实体）
+    db.record_published_topic(
+        topic_hash="old_qwen4_hash",
+        entity_fingerprint="hugging face,qwen,qwen4",
+        title="Qwen4-35B-A3B开源：百万上下文与低显存部署",
+        key_facts=[
+            "URL:https://huggingface.co/Qwen/Qwen4-35B-A3B",
+            "Qwen4-35B-A3B supports 1M context and 3B active parameters.",
+        ],
+        draft_media_id="draft_dec13",
+        run_env="prod",
+    )
+
+    engine = TopicEngine(cfg, db)
+    # 模拟 12-15 同一个 Hugging Face 模型页与 Ollama 混聚，稀释了 entity_fingerprint
+    status, reason = engine._check_30d_dedup(
+        title="Hugging Face Trending Open Model: Qwen/Qwen4-35B-A3B",
+        entity_fingerprint="hugging face,llama-server,llama.cpp,ollama,qwen,qwen moe",
+        combined_text="Qwen/Qwen4-35B-A3B trending on Hugging Face alongside Ollama v0.40.23-rc0.",
+        recent_topics=db.get_recent_published_topics(days=30, run_env="prod"),
+        source_urls=[
+            "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+            "https://github.com/ollama/ollama/releases/tag/v0.40.23-rc0",
+        ],
+    )
+    assert status == "DUPLICATE_BLOCKED", f"Expected DUPLICATE_BLOCKED, got {status}: {reason}"
+
+    # 即使旧记录里没有存 URL（兼容历史老记录），仅靠模型标识 Qwen4-35B-A3B 也必须精准拦截
+    status_no_url, reason_no_url = engine._check_30d_dedup(
+        title="Hugging Face Trending Open Model: Qwen/Qwen4-35B-A3B",
+        entity_fingerprint="hugging face,llama-server,llama.cpp,ollama,qwen,qwen moe",
+        combined_text="Qwen4-35B-A3B model weights and Ollama release.",
+        recent_topics=[
+            {
+                "entity_fingerprint": "hugging face,qwen,qwen4",
+                "title": "Qwen4-35B-A3B开源：百万上下文与低显存部署",
+                "key_facts_json": '["Qwen4-35B-A3B open weights"]',
+            }
+        ],
+        source_urls=["https://example.com/qwen4-mirror"],
+    )
+    assert status_no_url == "DUPLICATE_BLOCKED", f"Expected DUPLICATE_BLOCKED, got {status_no_url}: {reason_no_url}"
+
+

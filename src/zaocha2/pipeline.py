@@ -559,12 +559,17 @@ class ProductionPipeline:
                     f"正文微信图 {rb.get('readback_mmbiz_image_count', 0)} 张）"
                 )
 
-        # 按 run_env 隔离写入 30 天去重表（测试运行绝不污染生产去重）
+        # 按 run_env 隔离写入 30 天去重表（同时记录一手信源 URL 与核心事实，防止换标题/混聚重复报道）
+        saved_urls = [
+            f"URL:{s['source_url']}"
+            for s in pack.sources[:5]
+            if isinstance(s, dict) and s.get("source_url")
+        ]
         self.db.record_published_topic(
             topic_hash=selected_cluster.topic_hash,
             entity_fingerprint=selected_cluster.entity_fingerprint,
             title=draft.title,
-            key_facts=[c["claim"][:100] for c in pack.verified_claims[:3]],
+            key_facts=saved_urls + [c["claim"][:100] for c in pack.verified_claims[:3]],
             draft_media_id=draft_media_id,
             run_env=run_env,
         )
