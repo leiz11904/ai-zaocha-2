@@ -138,7 +138,16 @@ def _clean_text_deterministic(
                 fixes_log.append(desc)
             s = updated
 
-    # 3. 专有名词标准大小写对齐（内置表 + 证据包原文专有词表）
+    # 3. 专有名词标准大小写对齐（保护 URL 内部域名与路径不被改成带空格的 Hugging Face.co / GitHub.com）
+    url_placeholders: dict[str, str] = {}
+
+    def _stash_url(m: re.Match[str]) -> str:
+        key = f"__URL_STASH_{len(url_placeholders)}__"
+        url_placeholders[key] = m.group(0)
+        return key
+
+    s = re.sub(r"https?://[^\s）)】\]]+", _stash_url, s)
+
     for b_pat, canonical in CANONICAL_BRANDS:
         updated = b_pat.sub(canonical, s)
         if updated != s:
@@ -156,6 +165,9 @@ def _clean_text_deterministic(
                 if note not in fixes_log:
                     fixes_log.append(note)
                 s = updated
+
+    for key, orig_url in url_placeholders.items():
+        s = s.replace(key, orig_url)
 
     # 4. 重复标点与相邻叠字错误清理
     s_punct = re.sub(r"。{2,}", "。", s)
