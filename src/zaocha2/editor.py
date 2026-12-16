@@ -327,8 +327,11 @@ class ChiefEditor:
 
         max_official_inlines = max(1, 8 - len(raw_charts))
         reused_inlines: list[dict[str, str]] = []
-        # 先按主编挑选顺序纳入官方正文原图，再自动补齐其余可用官方原图，绝不放着现成原图不用去调付费 API
-        ordered_ids = [str(r["image_id"]) for r in llm_reused] + [str(im["image_id"]) for im in avail_imgs]
+        # 尊重主编相关性筛选：若主编已明确挑选了相关官方原图，不再盲目塞入主编未选中的页面残余图片（防串入他文推荐图）
+        if llm_reused:
+            ordered_ids = [str(r["image_id"]) for r in llm_reused]
+        else:
+            ordered_ids = [str(im["image_id"]) for im in avail_imgs]
         for iid in ordered_ids:
             if iid in used_img_ids or iid not in avail_by_id:
                 continue

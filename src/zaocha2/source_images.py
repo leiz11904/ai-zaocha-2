@@ -156,7 +156,51 @@ def extract_raw_image_candidates_from_soup(
 
     # 1. 正文 <article>/<main> 中的真实配图优先（含 figure caption 与相邻段落语义）
     root = soup.find("article") or soup.find("main") or soup
+    page_parsed = urlparse(page_url)
+    page_norm_path = page_parsed.path.rstrip("/").lower()
+    related_container_re = re.compile(
+        r"(related|recommend|keep[-_]?reading|more[-_]?from|recent[-_]?posts|next[-_]?article|more[-_]?stories)",
+        re.IGNORECASE,
+    )
+    other_cover_re = re.compile(r"(?:[—–\-]\s*cover\b|[-_]cover\.(?:png|jpe?g|webp))", re.IGNORECASE)
+
     for img in root.find_all("img"):
+        # 跳过导航/页脚/侧栏及“相关推荐 / Keep reading”区块内的他文卡片缩略图
+        if img.find_parent(["nav", "footer", "aside"]):
+            continue
+        in_related_block = False
+        for parent in img.parents:
+            if parent is root or getattr(parent, "name", None) in ("body", "html", "[document]"):
+                break
+            cls_id = " ".join(
+                [
+                    " ".join(parent.get("class") or []),
+                    str(parent.get("id") or ""),
+                    str(parent.get("aria-label") or ""),
+                    str(parent.get("data-testid") or ""),
+                ]
+            )
+            if cls_id and related_container_re.search(cls_id):
+                in_related_block = True
+                break
+        if in_related_block:
+            continue
+
+        # 跳过被 <a href="/other-article"> 包裹的他文跳转卡片图（正文真实配图不会链接到另一篇文章）
+        parent_a = img.find_parent("a", href=True)
+        if parent_a:
+            href_full = urljoin(page_url, str(parent_a.get("href") or "").strip())
+            href_parsed = urlparse(href_full)
+            href_path = href_parsed.path.rstrip("/").lower()
+            is_img_file_link = any(href_path.endswith(ext) for ext in (".png", ".jpg", ".jpeg", ".webp", ".gif"))
+            if (
+                href_parsed.scheme in ("http", "https")
+                and not is_img_file_link
+                and href_path
+                and href_path != page_norm_path
+            ):
+                continue
+
         # 跳过过小属性声明的图标
         w_attr = str(img.get("width") or "").strip()
         h_attr = str(img.get("height") or "").strip()
@@ -189,6 +233,10 @@ def extract_raw_image_candidates_from_soup(
             continue
 
         alt = str(img.get("alt") or img.get("title") or "").strip()
+        # 跳过正文内标明为其他文章封面的装饰底图（如 "... — Cover" / "...-cover.png"）
+        if other_cover_re.search(f"{alt} {best_u}"):
+            continue
+
         fig_cap = ""
         fig = img.find_parent("figure")
         if fig:
@@ -308,6 +356,21 @@ def download_and_validate_source_images(
 
         stddev_max = max(ImageStat.Stat(rgb).stddev)
         if stddev_max < 7.5:
+            rgb.close()
+            continue
+
+        # 过滤纯渐变/模糊抽象背景图（如 OpenAI 推荐卡片纯紫蓝渐变底图）：裁剪 2px 边缘后检测内部边缘细节能量
+        from PIL import ImageFilter
+
+        gray_small = rgb.convert("L").resize((256, 256), Image.Resampling.BILINEAR)
+        edge_inner = gray_small.filter(ImageFilter.FIND_EDGES).crop((2, 2, 254, 254))
+        edge_mean = float(ImageStat.Stat(edge_inner).mean[0])
+        edge_bytes = edge_inner.tobytes()
+        strong_edge_ratio = sum(1 for b in edge_bytes if b >= 28) / max(len(edge_bytes), 1)
+        gray_small.close()
+        edge_inner.close()
+        if edge_mean < 4.0 and strong_edge_ratio < 0.015:
+            logger.info("过滤无有效细节的纯渐变/抽象底图: %s (edge_mean=%.2f, strong=%.4f)", cand["image_url"][:80], edge_mean, strong_edge_ratio)
             rgb.close()
             continue
 

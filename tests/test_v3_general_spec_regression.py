@@ -673,3 +673,68 @@ def test_30d_dedup_blocks_same_model_or_url_even_when_diluted_by_cluster(tmp_pat
     assert status_no_url == "DUPLICATE_BLOCKED", f"Expected DUPLICATE_BLOCKED, got {status_no_url}: {reason_no_url}"
 
 
+def test_source_images_reject_related_article_cards_and_blank_gradients(tmp_path: Path) -> None:
+    """复现 2026-12-16 OpenAI 文章串入“Keep reading”纯色渐变推荐卡片图的缺陷，验证三层过滤生效。"""
+    import io
+    from bs4 import BeautifulSoup
+    from PIL import Image, ImageDraw
+    from zaocha2.source_images import (
+        download_and_validate_source_images,
+        extract_raw_image_candidates_from_soup,
+    )
+
+    html = """
+    <html><body><main>
+      <figure><img src="https://cdn.example.com/DWMP-01-diagram.png" alt="Role comparison diagram" /></figure>
+      <section class="related-articles">
+        <a href="/index/other-article">
+          <img src="https://cdn.example.com/reconstructing-molecular-structures-cover.png" alt="Reconstructing molecular structures — Cover" />
+        </a>
+      </section>
+      <a href="/index/another-article">
+        <img src="https://cdn.example.com/some-card.png" alt="Another unrelated post" />
+      </a>
+      <img src="https://cdn.example.com/joint-statement-cover.png" alt="Joint statement — Cover" />
+    </main></body></html>
+    """
+    soup = BeautifulSoup(html, "lxml")
+    cands = extract_raw_image_candidates_from_soup(
+        soup, "https://openai.com/index/dynamic-weird-machine-programming", "OpenAI News"
+    )
+    urls = [c["image_url"] for c in cands]
+    assert urls == ["https://cdn.example.com/DWMP-01-diagram.png"]
+
+    # 验证纯渐变底图被边缘细节滤波器拦截，而含真实线条/文字的架构图正常通过
+    grad_im = Image.new("RGB", (800, 800))
+    px = grad_im.load()
+    for y in range(800):
+        for x in range(800):
+            px[x, y] = (140 + x // 10, 100 + y // 12, 230)
+    buf_grad = io.BytesIO()
+    grad_im.save(buf_grad, format="PNG")
+
+    diag_im = Image.new("RGB", (900, 600), (248, 250, 252))
+    draw = ImageDraw.Draw(diag_im)
+    for i in range(6):
+        draw.rectangle([40 + i * 130, 80, 140 + i * 130, 500], fill=(30 + i * 25, 90, 180), outline=(10, 20, 40), width=4)
+        draw.line([40, 120 + i * 65, 860, 120 + i * 65], fill=(220, 60, 40), width=3)
+    buf_diag = io.BytesIO()
+    diag_im.save(buf_diag, format="PNG")
+
+    fake_files = {
+        "https://cdn.example.com/blank-gradient.png": buf_grad.getvalue(),
+        "https://cdn.example.com/DWMP-01-diagram.png": buf_diag.getvalue(),
+    }
+    validated = download_and_validate_source_images(
+        [
+            {"image_url": "https://cdn.example.com/blank-gradient.png", "source_url": "https://openai.com/x", "source_name": "OpenAI News", "alt": "gradient", "context": "", "is_og_hero": False},
+            {"image_url": "https://cdn.example.com/DWMP-01-diagram.png", "source_url": "https://openai.com/x", "source_name": "OpenAI News", "alt": "diagram", "context": "", "is_og_hero": False},
+        ],
+        tmp_path / "img_filter",
+        http_fetcher=lambda u: fake_files.get(u),
+    )
+    assert len(validated) == 1
+    assert validated[0]["image_url"] == "https://cdn.example.com/DWMP-01-diagram.png"
+
+
+
