@@ -433,15 +433,22 @@ class TopicEngine:
             shared_models = cand_primary_models & old_models
             if shared_models:
                 same_any_url = bool(cand_urls & old_urls)
-                new_progress_signals = [
+                is_hf_trending = "huggingface.co/" in primary_url
+                title_lower = title.lower()
+                # 只有当主链接明确不是已报道链接、不是重复挂榜的 HF 模型页、且主标题本身包含 >=2 个实质性进展关键词时才允许二次报道
+                title_progress_signals = [
                     kw
                     for kw in SUBSTANTIVE_PROGRESS_KEYWORDS
-                    if kw in lower_text and kw not in old_lower
+                    if kw in title_lower and kw not in old_lower
                 ]
-                if not same_any_url and len(new_progress_signals) >= 2:
+                if (
+                    not same_any_url
+                    and not is_hf_trending
+                    and len(title_progress_signals) >= 2
+                ):
                     return (
                         "PASS_SUBSTANTIVE_UPDATE",
-                        f"与近30天历史选题《{old_title[:24]}》涉及同一模型({', '.join(sorted(shared_models)[:2])})，但有全新信源与实质性进展: {', '.join(new_progress_signals[:3])}",
+                        f"与近30天历史选题《{old_title[:24]}》涉及同一模型({', '.join(sorted(shared_models)[:2])})，但有全新信源与主标题实质性进展: {', '.join(title_progress_signals[:3])}",
                     )
                 return (
                     "DUPLICATE_BLOCKED",
