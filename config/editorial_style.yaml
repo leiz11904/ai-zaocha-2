@@ -20,6 +20,16 @@ editorial:
   dedup_window_days: 30
   min_qa_score: 85.0              # V3.0 12: 总分达到85分以上才允许进入公众号草稿箱
   max_qa_retries: 2
+  # 默认每日多热点快讯简报模式（参考“三条重点 + 其他值得看”，不固定单一主题；指定 --topic-keyword 时自动切换单主题深度稿）
+  default_mode: "daily_briefing"
+  daily_briefing:
+    top_stories_count: 3
+    secondary_stories_min: 4
+    secondary_stories_max: 6
+    min_candidates_for_briefing: 5
+    top_min_score: 55.0
+    secondary_min_score: 42.0
+    max_chars: 1600
   # 保留每日 3 个热门开源模型 + 3 条 AI 行业动态的合集生产配置
   daily_digest_quota:
     open_source_models: 3

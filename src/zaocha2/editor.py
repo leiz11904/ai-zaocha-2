@@ -222,37 +222,65 @@ class ChiefEditor:
         run_id: str,
         cluster: TopicCluster,
         pack: EvidencePack,
+        *,
+        briefing_mode: bool = False,
+        briefing_summary: dict[str, Any] | None = None,
     ) -> EditorialBrief:
         strategy = classify_content_type(cluster, self.config)
         ref_links = extract_reference_links(cluster, limit=3)
-        is_special = cluster.score_total >= self.special_min_score and len(pack.verified_metrics) >= 4
+        is_special = briefing_mode or (
+            cluster.score_total >= self.special_min_score and len(pack.verified_metrics) >= 4
+        )
         max_chars = self.special_max_chars if is_special else self.normal_max_chars
 
         themes_cfg = self.config.editorial_style.get("visual_brand", {}).get("article_visual_themes", {})
         theme_keys = ", ".join(themes_cfg.keys()) or "editorial_clean_tech"
 
         n_src_imgs = len(pack.source_images)
-        prompt = (
-            "你是「热乎的AI早茶」微信公众号资深 AI 科技媒体编辑（兼具专业科技媒体的事实准确度与大众科技爆款的强可读性，不设个人IP、个人观察或小编手记栏目）。\n"
-            f"当前识别的新闻类型：【{strategy.label}】（{strategy.content_type}）。\n"
-            f"该类型内容策划重点：{strategy.focus}。\n"
-            f"该类型配图视觉方向：{strategy.visual_guidance}。\n\n"
-            "请基于【一手核验证据包】输出 JSON 策划方案，严格遵守以下创作规范：\n"
-            "1. 标题竞争（candidate_titles）：生成 **6～8 个不同方向**的候选标题，**首选必须是有强烈事实反差、让人一眼想点进去看的标题**：\n"
-            "   - 重点制造基于真实事实的反差（例如：小参数/单张显卡/低成本 vs 过去需要昂贵设备或云端大集群才能干的活；旧流程的慢/贵 vs 新方案的直觉变化），避免平铺直叙的通稿式标题（如“XX开源XX模型”这种没有反差感的纯公告句）。\n"
-            "   - 包含核心企业/产品/可识别模型名称与关键变化数字；严禁无意义夸张词、未经证实的“全球第一/史上最强/全面碾压”、虚构竞争冲突或滥用感叹号；付费会员权益严禁写成“白嫖/免费用/白用”。\n"
-            "   - 标题长度控制在 14～21 个汉字以内（<=63 UTF-8 字节，防止微信公众号后台截断尾字）；在 `best_click_title` 字段填出反差感最强、最吸引点击且 100% 符合事实的首选标题。\n"
-            "2. 开篇策划（opening_hook <=100字）：\n"
-            "   - 直接用最直白的话抛出核心反差与关键事实：谁发布了什么、打破了什么旧门槛、为什么普通人和企业都该关注。\n"
-            "   - 禁用模板开头：“你是不是还在…/以前我们不得不…/现在只需要…/试想一下…/在这个AI飞速发展的时代…/重磅来袭…”。\n"
-            "3. 正文结构（sections — 严格采用「前半部分讲清影响与生活例子 + 后半部分再讲技术要点」的倒金字塔结构）：\n"
-            f"   - {strategy.structure_hint}。\n"
-            "   - **前半部分（第 1 节，必看核心）**：专门讲清楚「这件事对**普通个人**和**企业**到底有什么实际影响」，语言必须简单直白，尽量举 1～2 个贴近生活或日常工作的具体应用场景例子（如跨国会议、看外语课、企业降本等，基于真实能力合理举例，不编造虚假亲身体验或虚构客户案例），保证哪怕读者只看前半篇也能完全听懂、觉得有用。\n"
-            "   - **后半部分（第 2～3 节，技术拆解）**：再展开核心技术要点、关键参数、实测对比和硬件/授权使用边界；保留有价值的真实参数，技术术语首次出现时用大白话顺带解释。\n"
-            "4. 差异化视觉配图规划（配图必须帮助读者理解正文，禁止凑数与雷同！）：\n"
-            f"   - 当前证据包 `available_official_images` 已提取 {n_src_imgs} 张官方原图，只要与正文匹配必须优先在 `reuse_source_images` 选用。\n"
-            "   - `chart_specs`：仅当证据包存在 2 个以上可核验的真实对比数据时输出 1 个（slot_id='chart_1'，注明真实来源与测试条件），无真实对比数据时输出 `[]`。\n"
-            f"   - `visual_prompts`：仅补充『官方原图({n_src_imgs}张) + 数据图』之外确有必要且与具体段落高度关联的配图（正文配图总数控制在 {self.min_inline_images}～6 张，优先精而准）。\n"
+        if briefing_mode:
+            b_info = briefing_summary or {}
+            top_n = int(b_info.get("top_count", 3))
+            sec_n = int(b_info.get("secondary_count", 5))
+            prompt = (
+                "你是「热乎的AI早茶」微信公众号资深 AI 科技媒体主编，今天生产的是【每日多热点 AI 早茶简报】（不固定单一主题，覆盖当日最热的多条 AI 大事，参考高质量科技早报风格：高信息密度、零废话、重事实与反差）。\n\n"
+                "请严格基于【一手核验证据包】（其中已标注 `[重点1]..[重点3]` 和 `[快讯1]..[快讯N]`）输出 JSON 策划方案：\n"
+                "1. 标题竞争（candidate_titles）：生成 **6～8 个不同方向**的候选标题，必须把今日最爆的 **1～2 条核心新闻反差**浓缩进标题（可带“｜AI早茶”或直接双热点并列，如“OpenAI冲刺IPO、谷歌全双工模型发布”）：\n"
+                "   - 严禁平铺直叙的“今日AI新闻汇总/AI早报来了”这类无信息量标题！必须含具体大厂/模型名 + 核心数字或反差动作；\n"
+                "   - 严禁未经证实的“全球第一/史上最强/全面碾压”或滥用感叹号；标题严格控制在 14～21 个汉字以内（<=63 UTF-8 字节防微信截断）；在 `best_click_title` 填出最有反差感和点击欲的首选标题。\n"
+                "2. 开篇策划（opening_hook <=80字）：\n"
+                "   - 一句话利落点出今日最值得看的 2～3 条核心看点，直接进入正文，不写空洞问候或套话。\n"
+                "3. 正文固定两段式结构（sections — 严格对齐“三条重点 + 其他值得看”）：\n"
+                f"   - 第 1 节 heading 固定为 `三条重点`：按热度排列 `{top_n}` 条当日最重磅新闻（`1.` `2.` `3.`），每条用加粗导语点破核心反差/结论，随后 2～3 句讲透具体事实、对个人/企业/行业的影响及关键细节；\n"
+                f"   - 第 2 节 heading 固定为 `其他值得看`：用圆点列表（`•`）收录 `{sec_n}` 条次热精选快讯，每条用加粗短标题开头，1～2 句交代最核心的硬核事实、数字或关键提醒（如避免混淆的事实勘误）。\n"
+                "4. 差异化视觉配图规划（3～4 张精选配图，服务于“三条重点”）：\n"
+                f"   - 当前证据包 `available_official_images` 已提取 {n_src_imgs} 张来自今日重点新闻的官方原图，只要与对应重点匹配必须优先在 `reuse_source_images` 选用；\n"
+                "   - `chart_specs` 输出 `[]`（多热点简报不强塞图表，除非单条重点有极清晰的多项对比数据）；\n"
+                "   - `visual_prompts` 仅补充封面（role='cover'）与未覆盖的重点新闻配图（正文配图总数控制在 3～4 张，每张紧扣对应那条重点新闻）。\n"
+            )
+        else:
+            prompt = (
+                "你是「热乎的AI早茶」微信公众号资深 AI 科技媒体编辑（兼具专业科技媒体的事实准确度与大众科技爆款的强可读性，不设个人IP、个人观察或小编手记栏目）。\n"
+                f"当前识别的新闻类型：【{strategy.label}】（{strategy.content_type}）。\n"
+                f"该类型内容策划重点：{strategy.focus}。\n"
+                f"该类型配图视觉方向：{strategy.visual_guidance}。\n\n"
+                "请基于【一手核验证据包】输出 JSON 策划方案，严格遵守以下创作规范：\n"
+                "1. 标题竞争（candidate_titles）：生成 **6～8 个不同方向**的候选标题，**首选必须是有强烈事实反差、让人一眼想点进去看的标题**：\n"
+                "   - 重点制造基于真实事实的反差（例如：小参数/单张显卡/低成本 vs 过去需要昂贵设备或云端大集群才能干的活；旧流程的慢/贵 vs 新方案的直觉变化），避免平铺直叙的通稿式标题（如“XX开源XX模型”这种没有反差感的纯公告句）。\n"
+                "   - 包含核心企业/产品/可识别模型名称与关键变化数字；严禁无意义夸张词、未经证实的“全球第一/史上最强/全面碾压”、虚构竞争冲突或滥用感叹号；付费会员权益严禁写成“白嫖/免费用/白用”。\n"
+                "   - 标题长度控制在 14～21 个汉字以内（<=63 UTF-8 字节，防止微信公众号后台截断尾字）；在 `best_click_title` 字段填出反差感最强、最吸引点击且 100% 符合事实的首选标题。\n"
+                "2. 开篇策划（opening_hook <=100字）：\n"
+                "   - 直接用最直白的话抛出核心反差与关键事实：谁发布了什么、打破了什么旧门槛、为什么普通人和企业都该关注。\n"
+                "   - 禁用模板开头：“你是不是还在…/以前我们不得不…/现在只需要…/试想一下…/在这个AI飞速发展的时代…/重磅来袭…”。\n"
+                "3. 正文结构（sections — 严格采用「前半部分讲清影响与生活例子 + 后半部分再讲技术要点」的倒金字塔结构）：\n"
+                f"   - {strategy.structure_hint}。\n"
+                "   - **前半部分（第 1 节，必看核心）**：专门讲清楚「这件事对**普通个人**和**企业**到底有什么实际影响」，语言必须简单直白，尽量举 1～2 个贴近生活或日常工作的具体应用场景例子（如跨国会议、看外语课、企业降本等，基于真实能力合理举例，不编造虚假亲身体验或虚构客户案例），保证哪怕读者只看前半篇也能完全听懂、觉得有用。\n"
+                "   - **后半部分（第 2～3 节，技术拆解）**：再展开核心技术要点、关键参数、实测对比和硬件/授权使用边界；保留有价值的真实参数，技术术语首次出现时用大白话顺带解释。\n"
+                "4. 差异化视觉配图规划（配图必须帮助读者理解正文，禁止凑数与雷同！）：\n"
+                f"   - 当前证据包 `available_official_images` 已提取 {n_src_imgs} 张官方原图，只要与正文匹配必须优先在 `reuse_source_images` 选用。\n"
+                "   - `chart_specs`：仅当证据包存在 2 个以上可核验的真实对比数据时输出 1 个（slot_id='chart_1'，注明真实来源与测试条件），无真实对比数据时输出 `[]`。\n"
+                f"   - `visual_prompts`：仅补充『官方原图({n_src_imgs}张) + 数据图』之外确有必要且与具体段落高度关联的配图（正文配图总数控制在 {self.min_inline_images}～6 张，优先精而准）。\n"
+            )
+        prompt += (
             "   - **严禁**：发光芯片、人形机器人、抽象蓝紫赛博科技背景、重复雷同的电脑办公场景、图片内堆砌大段文字、AI伪造测试日志/软件截图/新闻现场。\n"
             "   - 每张图的 `caption` 简明准确说明图意（不与正文小标题重复），`prompt_en` 必须保证不同图片构图和主体有明显差异。\n"
             f"   - 从 [{theme_keys}] 选择最契合本篇气质的 1 个填入 `visual_theme`。\n"
@@ -447,8 +475,9 @@ class ChiefEditor:
             target_max_chars=max_chars,
             metadata={
                 "spec_version": "3.0",
-                "content_type": strategy.content_type,
-                "content_type_label": strategy.label,
+                "briefing_mode": briefing_mode,
+                "content_type": "daily_briefing" if briefing_mode else strategy.content_type,
+                "content_type_label": "每日AI热点简报" if briefing_mode else strategy.label,
                 "content_strategy_focus": strategy.focus,
                 "structure_hint": strategy.structure_hint,
                 "ending_hint": strategy.ending_hint,

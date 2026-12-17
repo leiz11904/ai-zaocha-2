@@ -117,10 +117,19 @@ class WeChatFormatter:
             ]
             # 严格图文交替：每段文字后最多穿插 1 张图，多余槽位进入 overflow_queue 由无图文本块承接
             for p_idx, p_raw in enumerate(paras):
-                parts.append(
-                    f'<p style="margin:0 0 16px;font-size:15px;line-height:1.82;color:{ink};">'
-                    f"{_render_inline_bold(p_raw)}</p>"
-                )
+                if p_raw.startswith(("• ", "- ", "· ")):
+                    clean_bullet_body = p_raw[2:].strip()
+                    parts.append(
+                        f'<p style="margin:0 0 13px;padding-left:14px;text-indent:-12px;'
+                        f'font-size:15px;line-height:1.78;color:{ink};">'
+                        f'<span style="color:{indigo};font-weight:700;margin-right:4px;">•</span>'
+                        f"{_render_inline_bold(clean_bullet_body)}</p>"
+                    )
+                else:
+                    parts.append(
+                        f'<p style="margin:0 0 16px;font-size:15px;line-height:1.82;color:{ink};">'
+                        f"{_render_inline_bold(p_raw)}</p>"
+                    )
                 chosen_slot = ""
                 if p_idx < len(slots) and slots[p_idx] not in used_slots:
                     chosen_slot = slots[p_idx]

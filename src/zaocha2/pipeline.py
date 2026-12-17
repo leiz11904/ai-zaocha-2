@@ -80,6 +80,128 @@ class ProductionPipeline:
         ed = config.editorial_style.get("editorial", {})
         self.min_topic_score = float(ed.get("min_topic_score", 72.0))
         self.max_qa_retries = min(int(ed.get("max_qa_retries", 2)), 2)
+        self.default_mode = str(ed.get("default_mode", "daily_briefing"))
+        self.briefing_cfg: dict[str, Any] = dict(ed.get("daily_briefing", {}))
+
+    def _select_briefing_bundle(
+        self,
+        run_id: str,
+        clusters: list[TopicCluster],
+        *,
+        fetch_live_sources: bool = False,
+        image_cache_root: Path | None = None,
+    ) -> tuple[TopicCluster | None, EvidencePack | None, list[TopicCluster], dict[str, Any]]:
+        """
+        多热点每日简报选材（三条重点 + 4~6条其他值得看）：
+        全部候选均经过独立合规红线、内容定位与 30 天去重门禁；
+        仅当合格独立选题数 >= min_candidates_for_briefing 时启用多热点简报模式。
+        """
+        top_target = int(self.briefing_cfg.get("top_stories_count", 3))
+        sec_max = int(self.briefing_cfg.get("secondary_stories_max", 6))
+        min_needed = int(self.briefing_cfg.get("min_candidates_for_briefing", 5))
+        top_min_score = float(self.briefing_cfg.get("top_min_score", 55.0))
+        sec_min_score = float(self.briefing_cfg.get("secondary_min_score", 42.0))
+
+        qualified: list[TopicCluster] = []
+        seen_primary_urls: set[str] = set()
+        for cluster in clusters:
+            if cluster.dedup_status == "DUPLICATE_BLOCKED":
+                continue
+            if cluster.score_total < sec_min_score:
+                continue
+            topic_text = " ".join(f"{it.title} {it.summary}" for it in cluster.items)
+            comp = self.compliance.check_text(run_id, "topic", topic_text)
+            if not comp.passed:
+                cluster.compliance_status = comp.action
+                continue
+            cluster.compliance_status = "PASS"
+            pos = self.compliance.check_positioning(
+                run_id, topic_text, source_tiers={it.source_tier for it in cluster.items}
+            )
+            if not pos.passed:
+                cluster.positioning_status = pos.action
+                continue
+            cluster.positioning_status = "PASS"
+            p_url = (cluster.items[0].source_url or "").strip().lower() if cluster.items else ""
+            if p_url and p_url in seen_primary_urls:
+                continue
+            if p_url:
+                seen_primary_urls.add(p_url)
+            qualified.append(cluster)
+
+        if len(qualified) < min_needed:
+            return None, None, [], {}
+
+        top_clusters = [c for c in qualified if c.score_total >= top_min_score][:top_target]
+        if len(top_clusters) < top_target:
+            top_clusters = qualified[:top_target]
+        top_ids = {id(c) for c in top_clusters}
+        secondary_clusters = [c for c in qualified if id(c) not in top_ids][:sec_max]
+
+        all_sources: list[dict[str, Any]] = []
+        all_claims: list[dict[str, Any]] = []
+        all_metrics: list[dict[str, Any]] = []
+        all_source_images: list[dict[str, Any]] = []
+
+        # 重点 1~3：抓取一手原文并提取过滤后的高清官方原图
+        for idx, c in enumerate(top_clusters, 1):
+            sub_img_dir = (image_cache_root / f"top_{idx}") if image_cache_root else None
+            sub_pack = self.fact_checker.build_evidence_pack(
+                run_id,
+                c,
+                fetch_live_sources=fetch_live_sources,
+                image_cache_dir=sub_img_dir,
+            )
+            all_sources.extend(sub_pack.sources[:2])
+            for cl in sub_pack.verified_claims[:6]:
+                cl_copy = dict(cl)
+                cl_copy["claim"] = f"[重点{idx} | {c.cluster_title[:56]}] {cl_copy['claim']}"
+                all_claims.append(cl_copy)
+            all_metrics.extend(sub_pack.verified_metrics[:3])
+            for im in sub_pack.source_images[:2]:
+                im_copy = dict(im)
+                im_copy["image_id"] = f"orig_{len(all_source_images) + 1}"
+                im_copy["alt"] = f"[重点{idx}] {im_copy.get('alt') or c.cluster_title[:40]}"
+                all_source_images.append(im_copy)
+
+        # 其他值得看（快讯 1~N）：写入已核验的标题、摘要与原始信源 URL
+        for idx, c in enumerate(secondary_clusters, 1):
+            lead = c.items[0]
+            all_sources.append(
+                {
+                    "source_name": lead.source_name,
+                    "source_tier": lead.source_tier,
+                    "source_url": lead.source_url,
+                    "published_at": lead.published_at,
+                }
+            )
+            summary_clean = " ".join((lead.summary or "").split())[:260]
+            all_claims.append(
+                {
+                    "claim": f"[快讯{idx}] {lead.title}。{summary_clean}",
+                    "source_name": lead.source_name,
+                    "source_url": lead.source_url,
+                    "evidence_type": "verified_rss_or_api_summary",
+                }
+            )
+
+        lead_cluster = top_clusters[0]
+        combined_pack = EvidencePack(
+            topic_id=lead_cluster.cluster_id or 0,
+            topic_title=" / ".join(c.cluster_title[:36] for c in top_clusters),
+            sources=all_sources,
+            verified_claims=all_claims,
+            verified_metrics=all_metrics,
+            source_images=all_source_images,
+            is_sufficient=(len(all_claims) >= 6 and len(all_sources) >= 3),
+        )
+        summary_meta = {
+            "top_count": len(top_clusters),
+            "secondary_count": len(secondary_clusters),
+            "top_titles": [c.cluster_title for c in top_clusters],
+            "secondary_titles": [c.cluster_title for c in secondary_clusters],
+        }
+        return lead_cluster, combined_pack, (top_clusters + secondary_clusters), summary_meta
 
     def _select_best_qualified_topic(
         self,
@@ -224,15 +346,42 @@ class ProductionPipeline:
         # Stage 2-4: 聚类评分 + 按 run_env 隔离的 30 天去重 + 合规/定位双门禁 + 一手原文事实核查与官方原图抓取
         logger.info("[阶段 2/5] 已采集 %d 条线索，正在执行合规/定位审核、一手官方原文核查与原图提取...", len(items))
         clusters = self.topic_engine.rank_and_dedup(run_id, items, now_utc=now_utc, run_env=run_env)
-        selected_cluster, pack, no_topic_reason = self._select_best_qualified_topic(
-            run_id,
-            clusters,
-            topic_keyword=topic_keyword,
-            fetch_live_sources=is_live,
-            image_cache_dir=out_dir / "source_images_raw",
-            raw_image_candidates=raw_image_candidates,
-            image_http_fetcher=image_http_fetcher,
-        )
+
+        briefing_mode = False
+        briefing_clusters: list[TopicCluster] = []
+        briefing_summary: dict[str, Any] = {}
+        selected_cluster: TopicCluster | None = None
+        pack: EvidencePack | None = None
+        no_topic_reason = ""
+
+        if (
+            self.default_mode == "daily_briefing"
+            and not topic_keyword
+            and raw_image_candidates is None
+        ):
+            b_lead, b_pack, b_clusters, b_meta = self._select_briefing_bundle(
+                run_id,
+                clusters,
+                fetch_live_sources=is_live,
+                image_cache_root=out_dir / "source_images_raw",
+            )
+            if b_lead and b_pack and b_pack.is_sufficient:
+                briefing_mode = True
+                selected_cluster = b_lead
+                pack = b_pack
+                briefing_clusters = b_clusters
+                briefing_summary = b_meta
+
+        if not briefing_mode:
+            selected_cluster, pack, no_topic_reason = self._select_best_qualified_topic(
+                run_id,
+                clusters,
+                topic_keyword=topic_keyword,
+                fetch_live_sources=is_live,
+                image_cache_dir=out_dir / "source_images_raw",
+                raw_image_candidates=raw_image_candidates,
+                image_http_fetcher=image_http_fetcher,
+            )
         mem = release_memory()
         if not selected_cluster or not pack:
             cost = self.db.get_run_cost_usd(run_id)
@@ -259,14 +408,29 @@ class ProductionPipeline:
             run_id, "FACT_CHECKED", selected_topic_id=selected_cluster.cluster_id, peak_rss_mb=mem.hwm_mb
         )
 
-        # Stage 5: 标题竞争(10选1)与主编策划（优先复用官方原图，有原图绝不多调生图 API）
-        logger.info(
-            "[阶段 3/5] 选题锁定《%s》(核验原文 %d 段，可用官方原图 %d 张)，正在执行 10选1 标题竞争与主编策划...",
-            selected_cluster.cluster_title[:48],
-            len(pack.verified_claims),
-            len(pack.source_images),
+        # Stage 5: 标题竞争与主编策划（优先复用官方原图，有原图绝不多调生图 API）
+        if briefing_mode:
+            logger.info(
+                "[阶段 3/5] 多热点简报已锁定 %d 条重点 + %d 条快讯（核验证据 %d 段，可用官方原图 %d 张），正在执行标题竞争与主编策划...",
+                briefing_summary.get("top_count", 3),
+                briefing_summary.get("secondary_count", 0),
+                len(pack.verified_claims),
+                len(pack.source_images),
+            )
+        else:
+            logger.info(
+                "[阶段 3/5] 选题锁定《%s》(核验原文 %d 段，可用官方原图 %d 张)，正在执行 10选1 标题竞争与主编策划...",
+                selected_cluster.cluster_title[:48],
+                len(pack.verified_claims),
+                len(pack.source_images),
+            )
+        brief: EditorialBrief = self.editor.plan(
+            run_id,
+            selected_cluster,
+            pack,
+            briefing_mode=briefing_mode,
+            briefing_summary=briefing_summary,
         )
-        brief: EditorialBrief = self.editor.plan(run_id, selected_cluster, pack)
         self.db.update_run_stage(
             run_id, "PLANNED", peak_rss_mb=get_memory_snapshot().hwm_mb,
             checkpoint_update={"selected_title": brief.selected_title},
@@ -559,20 +723,37 @@ class ProductionPipeline:
                     f"正文微信图 {rb.get('readback_mmbiz_image_count', 0)} 张）"
                 )
 
-        # 按 run_env 隔离写入 30 天去重表（同时记录一手信源 URL 与核心事实，防止换标题/混聚重复报道）
-        saved_urls = [
-            f"URL:{s['source_url']}"
-            for s in pack.sources[:5]
-            if isinstance(s, dict) and s.get("source_url")
-        ]
-        self.db.record_published_topic(
-            topic_hash=selected_cluster.topic_hash,
-            entity_fingerprint=selected_cluster.entity_fingerprint,
-            title=draft.title,
-            key_facts=saved_urls + [c["claim"][:100] for c in pack.verified_claims[:3]],
-            draft_media_id=draft_media_id,
-            run_env=run_env,
-        )
+        # 按 run_env 隔离写入 30 天去重表（同时记录一手信源 URL 与核心事实；多热点简报模式下逐条写入防止明天重复）
+        if briefing_mode and briefing_clusters:
+            for bc in briefing_clusters:
+                bc_urls = [
+                    f"URL:{it.source_url}"
+                    for it in bc.items[:3]
+                    if it.source_url
+                ]
+                bc_facts = [f"{it.title[:80]} {(it.summary or '')[:60]}".strip() for it in bc.items[:2]]
+                self.db.record_published_topic(
+                    topic_hash=bc.topic_hash,
+                    entity_fingerprint=bc.entity_fingerprint,
+                    title=bc.cluster_title[:80],
+                    key_facts=bc_urls + bc_facts,
+                    draft_media_id=draft_media_id,
+                    run_env=run_env,
+                )
+        else:
+            saved_urls = [
+                f"URL:{s['source_url']}"
+                for s in pack.sources[:5]
+                if isinstance(s, dict) and s.get("source_url")
+            ]
+            self.db.record_published_topic(
+                topic_hash=selected_cluster.topic_hash,
+                entity_fingerprint=selected_cluster.entity_fingerprint,
+                title=draft.title,
+                key_facts=saved_urls + [c["claim"][:100] for c in pack.verified_claims[:3]],
+                draft_media_id=draft_media_id,
+                run_env=run_env,
+            )
 
         # Stage 12: OpenClaw 通知
         cost = self.db.get_run_cost_usd(run_id)
