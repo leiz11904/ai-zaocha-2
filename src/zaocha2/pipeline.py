@@ -132,9 +132,19 @@ class ProductionPipeline:
         if len(qualified) < min_needed:
             return None, None, [], {}
 
-        top_clusters = [c for c in qualified if c.score_total >= top_min_score][:top_target]
+        # 「三条重点」优先选一手官方发布/重大开源模型/硬核产品与行业新闻，避免纯社区吐槽或泛泛评论文章占掉头三条
+        def _top_priority_key(c: TopicCluster) -> tuple[int, float]:
+            tiers = {it.source_tier for it in c.items}
+            is_hard_news = bool(tiers & {"primary_official", "open_source_release", "cn_signal"})
+            return (0 if is_hard_news else 1, -c.score_total)
+
+        top_pool = sorted(
+            [c for c in qualified if c.score_total >= top_min_score],
+            key=_top_priority_key,
+        )
+        top_clusters = top_pool[:top_target]
         if len(top_clusters) < top_target:
-            top_clusters = qualified[:top_target]
+            top_clusters = sorted(qualified, key=_top_priority_key)[:top_target]
         top_ids = {id(c) for c in top_clusters}
         secondary_clusters = [c for c in qualified if id(c) not in top_ids][:sec_max]
 
