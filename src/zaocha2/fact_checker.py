@@ -509,7 +509,19 @@ class FactChecker:
             r"\d+(?:\.\d+)?\s*(?:ms|GB|TB|MB|亿|万|美元|元|tokens?))",
             re.IGNORECASE,
         )
-        allowed = pack.allowed_numbers()
+        allowed = set(pack.allowed_numbers())
+        # 自动兼容标准中英文量级换算（如 $20 billion -> 200亿、60 million -> 6000万、$1B -> 10亿）
+        extra_converted: set[str] = set()
+        for tok in list(allowed):
+            try:
+                val = float(tok)
+            except ValueError:
+                continue
+            for mult in (10, 100):
+                conv = val * mult
+                s_conv = f"{conv:.4f}".rstrip("0").rstrip(".")
+                extra_converted.add(s_conv)
+        allowed |= extra_converted
         benign = {str(i) for i in range(0, 13)} | {"2024", "2025", "2026", "2027", "24", "30", "100"}
         unverified: list[str] = []
 

@@ -136,17 +136,19 @@ class ProductionPipeline:
         # C端大众相关性重排：优先消费级 AI 产品/功能/Agent/手机/搜索/语音/视频/大厂重磅动态，
         # 降权/剔除抽象政策随笔、开发者情绪吐槽及常规 CLI 小版本补丁
         c_end_boost_re = re.compile(
-            r"(gemini\s*agent|gemini\s*live|chatgpt|claude|copilot|apple\s*intelligence|siri|"
-            r"sora|veo|midjourney|perplexity|grok|doubao|豆包|千问|kimi|元宝|deepseek|qwen|"
-            r"agent|app|android|iphone|ios|chrome|search|browser|voice|video|image|music|photo|"
-            r"shopping|translate|call|meeting|free|subscription|price|ipo|chip|robot|car|"
+            r"(gemini\s*agent|gemini\s*live|chatgpt|skydive|muse|photoshop|lightroom|adobe|"
+            r"claude|copilot|apple\s*intelligence|siri|sora|veo|midjourney|perplexity|grok|"
+            r"doubao|豆包|千问|kimi|元宝|deepseek|qwen|mac\b|iphone|ios|android|chrome|"
+            r"agent|app|search|browser|voice|video|image|music|photo|shopping|translate|"
+            r"call|meeting|free|subscription|price|ipo|chip|robot|car|"
             r"手机|电脑|浏览器|语音|视频|生图|同传|免费|会员|上线|发布|开放|调用量|芯片|自研)",
             re.IGNORECASE,
         )
         non_c_end_penalty_re = re.compile(
             r"(release\s+v?0\.\d+|goddamn|fuck|shit|is\s+insurance\s+the\s+answer|"
             r"judgement\s+bubble|judgment\s+bubble|pull\s+request|kernel|compiler|rfc\b|"
-            r"cyber\s+defense|vulnerability|cve-\d+|kubernetes|docker|sdk\s+v?\d)",
+            r"cyber\s+defense|cybersecurity\s+startup|cyber\s+acquisition|security\s+reviews|"
+            r"acquires|acquisition|raises\s+\$|valuation|fintech|vulnerability|cve-\d+|kubernetes|docker|sdk\s+v?\d)",
             re.IGNORECASE,
         )
 

@@ -25,11 +25,11 @@ editorial:
   daily_briefing:
     top_stories_count: 3
     secondary_stories_min: 4
-    secondary_stories_max: 6
+    secondary_stories_max: 5
     min_candidates_for_briefing: 5
     top_min_score: 55.0
     secondary_min_score: 42.0
-    max_chars: 1600
+    max_chars: 1100
   # 保留每日 3 个热门开源模型 + 3 条 AI 行业动态的合集生产配置
   daily_digest_quota:
     open_source_models: 3
