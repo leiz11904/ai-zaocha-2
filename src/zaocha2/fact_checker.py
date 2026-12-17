@@ -510,7 +510,7 @@ class FactChecker:
             re.IGNORECASE,
         )
         allowed = set(pack.allowed_numbers())
-        # 自动兼容标准中英文量级换算（如 $20 billion -> 200亿、60 million -> 6000万、$1B -> 10亿）
+        # 自动兼容标准中英文量级换算（如 $20 billion -> 200亿、60 million -> 6000万、44123 -> 4.4万）
         extra_converted: set[str] = set()
         for tok in list(allowed):
             try:
@@ -521,6 +521,12 @@ class FactChecker:
                 conv = val * mult
                 s_conv = f"{conv:.4f}".rstrip("0").rstrip(".")
                 extra_converted.add(s_conv)
+            if val >= 10_000:
+                for div in (10_000.0, 100_000_000.0):
+                    q = val / div
+                    if q >= 0.1:
+                        extra_converted.add(f"{q:.1f}".rstrip("0").rstrip("."))
+                        extra_converted.add(str(int(round(q))))
         allowed |= extra_converted
         benign = {str(i) for i in range(0, 13)} | {"2024", "2025", "2026", "2027", "24", "30", "100"}
         unverified: list[str] = []
