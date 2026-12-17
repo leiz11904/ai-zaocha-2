@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -132,21 +133,47 @@ class ProductionPipeline:
         if len(qualified) < min_needed:
             return None, None, [], {}
 
-        # 「三条重点」优先选一手官方发布/重大开源模型/硬核产品与行业新闻，避免纯社区吐槽或泛泛评论文章占掉头三条
-        def _top_priority_key(c: TopicCluster) -> tuple[int, float]:
-            tiers = {it.source_tier for it in c.items}
-            is_hard_news = bool(tiers & {"primary_official", "open_source_release", "cn_signal"})
-            return (0 if is_hard_news else 1, -c.score_total)
-
-        top_pool = sorted(
-            [c for c in qualified if c.score_total >= top_min_score],
-            key=_top_priority_key,
+        # C端大众相关性重排：优先消费级 AI 产品/功能/Agent/手机/搜索/语音/视频/大厂重磅动态，
+        # 降权/剔除抽象政策随笔、开发者情绪吐槽及常规 CLI 小版本补丁
+        c_end_boost_re = re.compile(
+            r"(gemini\s*agent|gemini\s*live|chatgpt|claude|copilot|apple\s*intelligence|siri|"
+            r"sora|veo|midjourney|perplexity|grok|doubao|豆包|千问|kimi|元宝|deepseek|qwen|"
+            r"agent|app|android|iphone|ios|chrome|search|browser|voice|video|image|music|photo|"
+            r"shopping|translate|call|meeting|free|subscription|price|ipo|chip|robot|car|"
+            r"手机|电脑|浏览器|语音|视频|生图|同传|免费|会员|上线|发布|开放|调用量|芯片|自研)",
+            re.IGNORECASE,
         )
-        top_clusters = top_pool[:top_target]
-        if len(top_clusters) < top_target:
-            top_clusters = sorted(qualified, key=_top_priority_key)[:top_target]
+        non_c_end_penalty_re = re.compile(
+            r"(release\s+v?0\.\d+|goddamn|fuck|shit|is\s+insurance\s+the\s+answer|"
+            r"judgement\s+bubble|judgment\s+bubble|pull\s+request|kernel|compiler|rfc\b|"
+            r"cyber\s+defense|vulnerability|cve-\d+|kubernetes|docker|sdk\s+v?\d)",
+            re.IGNORECASE,
+        )
+
+        def _c_end_rank_score(c: TopicCluster) -> float:
+            text_blob = f"{c.cluster_title} " + " ".join(it.summary[:160] for it in c.items[:2])
+            bonus = 0.0
+            cats = {it.category for it in c.items}
+            if cats & {"consumer_ai_product", "consumer_ai_news", "cn_consumer_ai", "product_release"}:
+                bonus += 18.0
+            hits = len(set(m.group(0).lower() for m in c_end_boost_re.finditer(text_blob)))
+            bonus += min(hits * 6.0, 24.0)
+            if non_c_end_penalty_re.search(text_blob):
+                bonus -= 30.0
+            return c.score_total + bonus
+
+        ranked_for_c_end = sorted(qualified, key=_c_end_rank_score, reverse=True)
+        # 过滤掉明显带脏话吐槽或纯抽象随笔的条目，避免污染 C 端早茶
+        clean_ranked = [
+            c for c in ranked_for_c_end
+            if not re.search(r"(goddamn|fuck|shit|is\s+insurance\s+the\s+answer|judgement\s+bubble)", c.cluster_title, re.IGNORECASE)
+        ]
+        if len(clean_ranked) >= min_needed:
+            ranked_for_c_end = clean_ranked
+
+        top_clusters = ranked_for_c_end[:top_target]
         top_ids = {id(c) for c in top_clusters}
-        secondary_clusters = [c for c in qualified if id(c) not in top_ids][:sec_max]
+        secondary_clusters = [c for c in ranked_for_c_end if id(c) not in top_ids][:sec_max]
 
         all_sources: list[dict[str, Any]] = []
         all_claims: list[dict[str, Any]] = []
