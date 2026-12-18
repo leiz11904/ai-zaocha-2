@@ -12,7 +12,6 @@ from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
 
-import feedparser
 import httpx
 from bs4 import BeautifulSoup
 
@@ -307,6 +306,7 @@ class HotspotCollector:
                 elif src_type == "hn_algolia_api":
                     fetched, raw_cnt = self._collect_hn_algolia(src, resp, cutoff, seen_urls)
                 else:
+                    import feedparser
                     parsed = feedparser.parse(resp.text)
                     raw_cnt = len(parsed.entries)
                     fetched = []

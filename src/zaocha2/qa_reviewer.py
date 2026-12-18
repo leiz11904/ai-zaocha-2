@@ -153,13 +153,15 @@ class QualityReviewer:
                 dt = datetime.fromisoformat(pub.replace("Z", "+00:00"))
                 if dt.tzinfo is None:
                     dt = dt.replace(tzinfo=timezone.utc)
-                age_h = max(0.0, (now - dt).total_seconds() / 3600.0)
+                age_h = (now - dt).total_seconds() / 3600.0
+                if age_h < 0:
+                    continue
                 if best_age_h is None or age_h < best_age_h:
                     best_age_h = age_h
             except ValueError:
                 continue
         if best_age_h is None:
-            return 13.0
+            return 5.0
         if best_age_h <= 48.0:
             return 15.0
         if best_age_h <= 96.0:
@@ -182,7 +184,7 @@ class QualityReviewer:
         warnings: list[str] = []
 
         s_fact = 25.0
-        s_news = self._score_timeliness(pack)
+        s_news = self._score_timeliness(pack.for_story())
         s_title = 15.0
         s_body = 15.0
         s_lang = 10.0
@@ -408,6 +410,8 @@ class QualityReviewer:
         inlines = [a for a in assets if a.asset_role != "cover"]
         charts = [a for a in inlines if a.asset_role == "inline_chart"]
 
+        if article_html.count("<img ") != len(inlines):
+            veto_failures.append("正文实际配图数与资产不一致，拒绝上传")
         if len(covers) != 1:
             veto_failures.append(f"封面图数量异常({len(covers)}张，必须为1张)")
             s_visual = max(0.0, s_visual - 5.0)

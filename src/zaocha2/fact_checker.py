@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlparse
@@ -80,6 +80,16 @@ class EvidencePack:
     is_sufficient: bool
     reject_reason: str = ""
     source_images: list[dict[str, Any]] = field(default_factory=list)
+
+    def for_story(self, story_id: str = "lead") -> EvidencePack:
+        """一条新闻只使用自己的来源、数字和图片。旧证据包全部视为主稿。"""
+        return replace(
+            self,
+            sources=[x for x in self.sources if x.get("story_id", "lead") == story_id],
+            verified_claims=[x for x in self.verified_claims if x.get("story_id", "lead") == story_id],
+            verified_metrics=self.verified_metrics if story_id == "lead" else [],
+            source_images=self.source_images if story_id == "lead" else [],
+        )
 
     def allowed_numbers(self) -> set[str]:
         nums: set[str] = set()

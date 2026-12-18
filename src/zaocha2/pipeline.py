@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -22,6 +22,7 @@ from zaocha2.llm_client import GeminiClient
 from zaocha2.notifier import OpenClawNotifier
 from zaocha2.proofreader import ProofreadReport, Proofreader
 from zaocha2.qa_reviewer import QAReport, QualityReviewer
+from zaocha2.reader_review import check_structure, review_images, review_reader_value
 from zaocha2.source_images import materialize_reused_source_assets
 from zaocha2.telemetry import get_memory_snapshot, release_memory
 from zaocha2.topic_engine import TopicCluster, TopicEngine
@@ -92,155 +93,67 @@ class ProductionPipeline:
         fetch_live_sources: bool = False,
         image_cache_root: Path | None = None,
     ) -> tuple[TopicCluster | None, EvidencePack | None, list[TopicCluster], dict[str, Any]]:
-        """
-        多热点每日简报选材（三条重点 + 4~6条其他值得看）：
-        全部候选均经过独立合规红线、内容定位与 30 天去重门禁；
-        仅当合格独立选题数 >= min_candidates_for_briefing 时启用多热点简报模式。
-        """
-        top_target = int(self.briefing_cfg.get("top_stories_count", 3))
-        sec_max = int(self.briefing_cfg.get("secondary_stories_max", 6))
-        min_needed = int(self.briefing_cfg.get("min_candidates_for_briefing", 5))
-        top_min_score = float(self.briefing_cfg.get("top_min_score", 55.0))
-        sec_min_score = float(self.briefing_cfg.get("secondary_min_score", 42.0))
+        """只从达到头条门槛且独立取证成功的候选中选主稿。快讯不得补足主稿证据。"""
+        floor = max(self.min_topic_score, float(self.briefing_cfg.get("top_min_score", 80)))
+        secondary_floor = float(self.briefing_cfg.get("secondary_min_score", 70))
+        limit = max(0, min(3, int(self.briefing_cfg.get("secondary_stories_max", 3))))
 
-        qualified: list[TopicCluster] = []
-        seen_primary_urls: set[str] = set()
-        for cluster in clusters:
-            if cluster.dedup_status == "DUPLICATE_BLOCKED":
-                continue
-            if cluster.score_total < sec_min_score:
-                continue
-            topic_text = " ".join(f"{it.title} {it.summary}" for it in cluster.items)
-            comp = self.compliance.check_text(run_id, "topic", topic_text)
-            if not comp.passed:
-                cluster.compliance_status = comp.action
-                continue
-            cluster.compliance_status = "PASS"
-            pos = self.compliance.check_positioning(
-                run_id, topic_text, source_tiers={it.source_tier for it in cluster.items}
-            )
-            if not pos.passed:
-                cluster.positioning_status = pos.action
-                continue
-            cluster.positioning_status = "PASS"
-            p_url = (cluster.items[0].source_url or "").strip().lower() if cluster.items else ""
-            if p_url and p_url in seen_primary_urls:
-                continue
-            if p_url:
-                seen_primary_urls.add(p_url)
-            qualified.append(cluster)
+        def rank(c: TopicCluster) -> tuple[float, float]:
+            # 加权只影响已达标候选的顺序。区分实际互动和来源代理值。
+            metrics = c.score_breakdown
+            heat = str(metrics.get("heat_basis", "")).startswith("REAL_METRIC")
+            audience = any(i.category in {"consumer_ai_product", "consumer_ai_news", "cn_consumer_ai"}
+                           for i in c.items)
+            return c.score_total + 3 * audience + 2 * heat, c.score_total
 
-        if len(qualified) < min_needed:
-            return None, None, [], {}
-
-        # C端大众相关性重排：优先消费级 AI 产品/功能/Agent/手机/搜索/语音/视频/大厂重磅动态，
-        # 降权/剔除抽象政策随笔、开发者情绪吐槽及常规 CLI 小版本补丁
-        c_end_boost_re = re.compile(
-            r"(gemini\s*agent|gemini\s*live|chatgpt|skydive|muse|photoshop|lightroom|adobe|"
-            r"claude|copilot|apple\s*intelligence|siri|sora|veo|midjourney|perplexity|grok|"
-            r"doubao|豆包|千问|kimi|元宝|deepseek|qwen|mac\b|iphone|ios|android|chrome|"
-            r"agent|app|search|browser|voice|video|image|music|photo|shopping|translate|"
-            r"call|meeting|free|subscription|price|ipo|chip|robot|car|"
-            r"手机|电脑|浏览器|语音|视频|生图|同传|免费|会员|上线|发布|开放|调用量|芯片|自研)",
-            re.IGNORECASE,
+        ordered = sorted((c for c in clusters if c.items and c.dedup_status != "DUPLICATE_BLOCKED"
+                          and not re.search(r"\b(?:goddamn|fuck|shit)\b", c.cluster_title, re.I)),
+                         key=rank, reverse=True)
+        eligible = [c for c in ordered if c.score_total >= floor]
+        lead, pack, reason = self._select_best_qualified_topic(
+            run_id, eligible, fetch_live_sources=fetch_live_sources,
+            image_cache_dir=image_cache_root,
         )
-        non_c_end_penalty_re = re.compile(
-            r"(release\s+v?0\.\d+|goddamn|fuck|shit|is\s+insurance\s+the\s+answer|"
-            r"judgement\s+bubble|judgment\s+bubble|pull\s+request|kernel|compiler|rfc\b|"
-            r"cyber\s+defense|cybersecurity\s+startup|cyber\s+acquisition|security\s+reviews|"
-            r"acquires|acquisition|raises\s+\$|valuation|fintech|vulnerability|cve-\d+|kubernetes|docker|sdk\s+v?\d)",
-            re.IGNORECASE,
-        )
+        if not lead or not pack:
+            return None, None, [], {"reason": reason if eligible else f"没有达到主稿门槛 {floor:g} 分的选题"}
+        meta = {"top_count": 1, "secondary_count": 0, "secondary_titles": [],
+                "lead_score": lead.score_total, "heat_basis": lead.score_breakdown.get("heat_basis", "UNKNOWN")}
+        if lead.score_total >= self.editor.special_min_score or not limit:
+            return lead, pack, [lead], meta
 
-        def _c_end_rank_score(c: TopicCluster) -> float:
-            text_blob = f"{c.cluster_title} " + " ".join(it.summary[:160] for it in c.items[:2])
-            bonus = 0.0
-            cats = {it.category for it in c.items}
-            if cats & {"consumer_ai_product", "consumer_ai_news", "cn_consumer_ai", "product_release"}:
-                bonus += 18.0
-            hits = len(set(m.group(0).lower() for m in c_end_boost_re.finditer(text_blob)))
-            bonus += min(hits * 6.0, 24.0)
-            if non_c_end_penalty_re.search(text_blob):
-                bonus -= 30.0
-            return c.score_total + bonus
-
-        ranked_for_c_end = sorted(qualified, key=_c_end_rank_score, reverse=True)
-        # 过滤掉明显带脏话吐槽或纯抽象随笔的条目，避免污染 C 端早茶
-        clean_ranked = [
-            c for c in ranked_for_c_end
-            if not re.search(r"(goddamn|fuck|shit|is\s+insurance\s+the\s+answer|judgement\s+bubble)", c.cluster_title, re.IGNORECASE)
-        ]
-        if len(clean_ranked) >= min_needed:
-            ranked_for_c_end = clean_ranked
-
-        top_clusters = ranked_for_c_end[:top_target]
-        top_ids = {id(c) for c in top_clusters}
-        secondary_clusters = [c for c in ranked_for_c_end if id(c) not in top_ids][:sec_max]
-
-        all_sources: list[dict[str, Any]] = []
-        all_claims: list[dict[str, Any]] = []
-        all_metrics: list[dict[str, Any]] = []
-        all_source_images: list[dict[str, Any]] = []
-
-        # 重点 1~3：抓取一手原文并提取过滤后的高清官方原图
-        for idx, c in enumerate(top_clusters, 1):
-            sub_img_dir = (image_cache_root / f"top_{idx}") if image_cache_root else None
-            sub_pack = self.fact_checker.build_evidence_pack(
-                run_id,
-                c,
-                fetch_live_sources=fetch_live_sources,
-                image_cache_dir=sub_img_dir,
-            )
-            all_sources.extend(sub_pack.sources[:2])
-            for cl in sub_pack.verified_claims[:6]:
-                cl_copy = dict(cl)
-                cl_copy["claim"] = f"[重点{idx} | {c.cluster_title[:56]}] {cl_copy['claim']}"
-                all_claims.append(cl_copy)
-            all_metrics.extend(sub_pack.verified_metrics[:3])
-            for im in sub_pack.source_images[:2]:
-                im_copy = dict(im)
-                im_copy["image_id"] = f"orig_{len(all_source_images) + 1}"
-                im_copy["alt"] = f"[重点{idx}] {im_copy.get('alt') or c.cluster_title[:40]}"
-                all_source_images.append(im_copy)
-
-        # 其他值得看（快讯 1~N）：写入已核验的标题、摘要与原始信源 URL
-        for idx, c in enumerate(secondary_clusters, 1):
-            lead = c.items[0]
-            all_sources.append(
-                {
-                    "source_name": lead.source_name,
-                    "source_tier": lead.source_tier,
-                    "source_url": lead.source_url,
-                    "published_at": lead.published_at,
-                }
-            )
-            summary_clean = " ".join((lead.summary or "").split())[:260]
-            all_claims.append(
-                {
-                    "claim": f"[快讯{idx}] {lead.title}。{summary_clean}",
-                    "source_name": lead.source_name,
-                    "source_url": lead.source_url,
-                    "evidence_type": "verified_rss_or_api_summary",
-                }
-            )
-
-        lead_cluster = top_clusters[0]
-        combined_pack = EvidencePack(
-            topic_id=lead_cluster.cluster_id or 0,
-            topic_title=" / ".join(c.cluster_title[:36] for c in top_clusters),
-            sources=all_sources,
-            verified_claims=all_claims,
-            verified_metrics=all_metrics,
-            source_images=all_source_images,
-            is_sufficient=(len(all_claims) >= 6 and len(all_sources) >= 3),
-        )
-        summary_meta = {
-            "top_count": len(top_clusters),
-            "secondary_count": len(secondary_clusters),
-            "top_titles": [c.cluster_title for c in top_clusters],
-            "secondary_titles": [c.cluster_title for c in secondary_clusters],
-        }
-        return lead_cluster, combined_pack, (top_clusters + secondary_clusters), summary_meta
+        used = {TopicEngine._normalize_url(i.source_url) for i in lead.items if i.source_url}
+        selected = [lead]
+        sources, claims = list(pack.sources), list(pack.verified_claims)
+        for c in ordered:
+            if len(selected) > limit:
+                break
+            if c is lead or c.score_total < secondary_floor or c.topic_hash in {x.topic_hash for x in selected}:
+                continue
+            urls = {TopicEngine._normalize_url(i.source_url) for i in c.items if i.source_url}
+            if not urls or urls & used:
+                continue
+            # 快讯仅报道有明确一手出处、摘要实质内容的变化，不借用其他事件的数据。
+            item = next((i for i in c.items if i.source_tier in {"primary_official", "open_source_release"}
+                         and i.source_url.startswith(("https://", "http://"))
+                         and len((i.summary or "").strip()) >= 24), None)
+            if not item:
+                continue
+            text = " ".join(f"{i.title} {i.summary}" for i in c.items)
+            if not self.compliance.check_text(run_id, "topic", text).passed:
+                continue
+            if not self.compliance.check_positioning(run_id, text, source_tiers={i.source_tier for i in c.items}).passed:
+                continue
+            key = f"brief_{len(selected)}"
+            origin = {"source_name": item.source_name, "source_url": item.source_url, "story_id": key}
+            sources.append(dict(origin, source_tier=item.source_tier, published_at=item.published_at))
+            claims.append(dict(origin, claim=f"{item.title}。{item.summary[:380]}",
+                               evidence_type="rss_or_api_summary"))
+            used.update(urls)
+            selected.append(c)
+            meta["secondary_titles"].append(item.title)
+        meta["secondary_count"] = len(selected) - 1
+        # 只有主稿拥有数字指标与配图，避免跨事件错用图表。
+        return lead, replace(pack, sources=sources, verified_claims=claims), selected, meta
 
     def _select_best_qualified_topic(
         self,
@@ -404,14 +317,11 @@ class ProductionPipeline:
                 fetch_live_sources=is_live,
                 image_cache_root=out_dir / "source_images_raw",
             )
-            if b_lead and b_pack and b_pack.is_sufficient:
-                briefing_mode = True
-                selected_cluster = b_lead
-                pack = b_pack
-                briefing_clusters = b_clusters
-                briefing_summary = b_meta
-
-        if not briefing_mode:
+            selected_cluster, pack = b_lead, b_pack
+            briefing_clusters, briefing_summary = b_clusters, b_meta
+            no_topic_reason = b_meta.get("reason", "")
+            briefing_mode = len(b_clusters) > 1
+        else:
             selected_cluster, pack, no_topic_reason = self._select_best_qualified_topic(
                 run_id,
                 clusters,
@@ -450,15 +360,15 @@ class ProductionPipeline:
         # Stage 5: 标题竞争与主编策划（优先复用官方原图，有原图绝不多调生图 API）
         if briefing_mode:
             logger.info(
-                "[阶段 3/5] 多热点简报已锁定 %d 条重点 + %d 条快讯（核验证据 %d 段，可用官方原图 %d 张），正在执行标题竞争与主编策划...",
-                briefing_summary.get("top_count", 3),
+                "[阶段 3/5] 已锁定 %d 条重点 + %d 条快讯（核验证据 %d 段，可用官方原图 %d 张），正在执行标题竞争与主编策划...",
+                briefing_summary.get("top_count", 1),
                 briefing_summary.get("secondary_count", 0),
                 len(pack.verified_claims),
                 len(pack.source_images),
             )
         else:
             logger.info(
-                "[阶段 3/5] 选题锁定《%s》(核验原文 %d 段，可用官方原图 %d 张)，正在执行 10选1 标题竞争与主编策划...",
+                "[阶段 3/5] 选题锁定《%s》(核验原文 %d 段，可用官方原图 %d 张)，正在执行 标题竞争与主编策划...",
                 selected_cluster.cluster_title[:48],
                 len(pack.verified_claims),
                 len(pack.source_images),
@@ -469,6 +379,7 @@ class ProductionPipeline:
             pack,
             briefing_mode=briefing_mode,
             briefing_summary=briefing_summary,
+            review_titles=is_live,
         )
         self.db.update_run_stage(
             run_id, "PLANNED", peak_rss_mb=get_memory_snapshot().hwm_mb,
@@ -491,6 +402,7 @@ class ProductionPipeline:
         text_qa: QAReport | None = None
         proof_report = ProofreadReport()
         feedback = ""
+        reader_report: dict[str, Any] = {}
 
         from zaocha2.publish_existing import revise_paid_perk_article
 
@@ -526,6 +438,22 @@ class ProductionPipeline:
             text_qa = self.qa.review_text_only(
                 run_id, draft, pack, is_special_topic=brief.is_special_topic
             )
+            reader_report = {}
+            if brief.metadata.get("strict_slots"):
+                text_qa.hard_failures.extend(check_structure(draft, brief, pack))
+                if text_qa.hard_failures:
+                    text_qa.passed = False
+            if text_qa.passed and is_live:
+                reader_report = review_reader_value(
+                    self.llm, run_id, draft, brief, pack,
+                    int(self.briefing_cfg.get("reader_review_min", 80)),
+                )
+                text_qa.editorial_quality_review["reader"] = reader_report
+                if not reader_report["passed"]:
+                    text_qa.passed = False
+                    text_qa.hard_failures.append(
+                        f"读者复审未通过（{reader_report['score']}分）：{reader_report['feedback']}"
+                    )
             with self.db.transaction() as conn:
                 conn.execute(
                     """
@@ -585,7 +513,8 @@ class ProductionPipeline:
 
         self.db.update_run_stage(run_id, "DRAFTED", peak_rss_mb=mem.hwm_mb)
         self.notifier.send_stage_update(
-            f"[2/4] 文字审校通过（{text_qa.format_compliance_score:.0f}分）",
+            f"[2/4] 文字审校通过（格式{text_qa.format_compliance_score:.0f}分"
+            + (f"，读者评审{reader_report['score']}分" if reader_report else "") + "）",
             (
                 f"### ✍️ 热乎的AI早茶（{r_date}）实时进度 2/4\n"
                 f"- **定稿标题**：{draft.title}\n"
@@ -627,6 +556,14 @@ class ProductionPipeline:
             run_id, draft, all_assets, article_html, pack, is_special_topic=brief.is_special_topic
         )
         mem = release_memory()
+        if reader_report:
+            qa_report.editorial_quality_review["reader"] = reader_report
+        if qa_report.passed and is_live:
+            visual_report = review_images(self.llm, run_id, draft, all_assets)
+            qa_report.editorial_quality_review["visual"] = visual_report
+            if not visual_report["passed"]:
+                qa_report.passed = False
+                qa_report.hard_failures.extend(visual_report["issues"])
         if not qa_report.passed:
             reason = f"图文终审未通过(格式合规分={qa_report.format_compliance_score}): " + "; ".join(qa_report.hard_failures[:3])
             cost = self.db.get_run_cost_usd(run_id)
@@ -649,7 +586,7 @@ class ProductionPipeline:
         # 保存自包含高清手机端预览 HTML + 高清手机端长截图 PNG + 完整多页 PDF + 交付报告包
         inline_cnt = sum(1 for a in all_assets if a.asset_role != "cover")
         self.notifier.send_stage_update(
-            f"[3/4] 配图与终审通过（{qa_report.score:.1f}分）",
+            f"[3/4] 配图与终审通过（格式{qa_report.score:.1f}分）",
             (
                 f"### 🎨 热乎的AI早茶（{r_date}）实时进度 3/4\n"
                 f"- **标题**：{draft.title}\n"
@@ -691,10 +628,21 @@ class ProductionPipeline:
                     (run_id,),
                 ).fetchall()
             ]
+        from zaocha2.analytics import AnalyticsReviewer
+        performance = AnalyticsReviewer(self.db).build_weekly_report()
         delivery_report = {
+            "recent_performance": performance,
             "spec_version": "3.0",
             "run_id": run_id,
             "run_env": run_env,
+            "selection": briefing_summary,
+            "treatment": brief.metadata.get("treatment", ""),
+            "reader_review": reader_report,
+            "paragraph_images": [
+                {"story_id": "lead", "section": idx, "paragraph": pos, "slot_id": slot}
+                for idx, section in enumerate(draft.sections, 1)
+                for pos, slot in enumerate(section.get("image_slot_ids", []), 1)
+            ],
             "content_type": brief.metadata.get("content_type", ""),
             "content_type_label": brief.metadata.get("content_type_label", ""),
             "selected_title": draft.title,

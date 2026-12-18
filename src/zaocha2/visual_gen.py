@@ -19,6 +19,7 @@ from zaocha2.llm_client import GeminiClient
 from zaocha2.telemetry import release_memory
 
 CJK_FONT_CANDIDATES = [
+    "/System/Library/Fonts/STHeiti Medium.ttc",
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
@@ -161,7 +162,7 @@ class VisualProducer:
             raw_prompt = str(spec.get("prompt_en") or spec.get("prompt") or "").strip()
             full_prompt = f"{self.brand_prefix}\nScene: {raw_prompt}".strip()
 
-            aspect = "16:9" if role == "cover" else "4:3"
+            aspect = "16:9" if role == "cover" else "4:5"
             logging.getLogger("zaocha2.visual_gen").info(
                 "[视觉生产 %d/%d] 正在生成 %s (%s)...", idx + 1, len(visual_prompts), slot_id, role
             )

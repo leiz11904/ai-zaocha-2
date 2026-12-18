@@ -318,7 +318,7 @@ class Proofreader:
             "   - 保留前半部分直白易懂的「个人与企业影响」及贴近生活/工作的合理举例（确保非技术读者看前半篇就能完全读懂），保留后半部分有价值的技术参数和专业术语（首次出现用大白话解释）；\n"
             "   - 删除空洞AI套话（开启全新篇章、赋能千行百业、重塑行业格局、总而言之）与过度低俗口语（干翻、吊打、炸裂、封神、杀疯了、掀桌子、逆天）；\n"
             "   - 消除模板化开篇（如“你是不是还在…”“以前我们不得不…”）、消除连续重复的“过去很麻烦，现在很简单”句式、消除任何个人观察/编辑点评/小编手记栏目与机械升华结尾。\n"
-            f"   - 保持各小节的 image_slot_ids 原样不变，正文总字数保持在 {self.min_chars}~{max_chars} 字。\n\n"
+            f"   - 保持小节数、各段顺序、每节段落数及 image_slot_ids 原样不变。快讯段严格逐条对应各自story_id，不移入主稿，不添加结尾。，正文总字数保持在 {self.min_chars}~{max_chars} 字。\n\n"
             "请严格输出 JSON：\n"
             "{\n"
             '  "typo_fixes": ["修改点说明..."],\n'
@@ -359,16 +359,14 @@ class Proofreader:
         # 对审校后稿件原样锁定配图槽位，防止审校模型误改 slot_id
         orig_slots_per_sec = [list(s.get("image_slot_ids", [])) for s in cleaned.sections]
         raw_sections = list(pd.get("sections", []))
-        if len(raw_sections) == len(orig_slots_per_sec):
-            for idx_s, sec_item in enumerate(raw_sections):
-                sec_item["image_slot_ids"] = orig_slots_per_sec[idx_s]
-        else:
-            # 若小节数变化，回收所有原始 slot_id 均匀绑定，确保一张图不丢
-            flat_slots = [sid for sub in orig_slots_per_sec for sid in sub]
-            for sec_item in raw_sections:
-                sec_item["image_slot_ids"] = []
-            for idx_f, sid in enumerate(flat_slots):
-                raw_sections[idx_f % len(raw_sections)]["image_slot_ids"].append(sid)
+        if len(raw_sections) != len(orig_slots_per_sec):
+            return cleaned, report
+        for original, revised, slots in zip(cleaned.sections, raw_sections, orig_slots_per_sec):
+            if not isinstance(revised, dict) or not isinstance(revised.get("paragraphs"), list):
+                return cleaned, report
+            if len(original.get("paragraphs", [])) != len(revised["paragraphs"]):
+                return cleaned, report
+            revised["image_slot_ids"] = slots
 
         p_opening = str(pd.get("opening") or cleaned.opening).strip()
         p_conclusion = str(pd.get("conclusion") or cleaned.conclusion).strip()

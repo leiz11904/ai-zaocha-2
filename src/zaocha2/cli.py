@@ -149,10 +149,20 @@ def main(argv: list[str] | None = None) -> int:
     # 6. 成本与资源（内存+磁盘）状态查询
     sub.add_parser("status", help="查看本月 API 累计费用、最近运行状态、内存峰值与磁盘剩余空间")
 
+    analytics = sub.add_parser("analytics", help="使用已有阅读数据复盘，不调用付费接口")
+    analytics.add_argument("--csv", type=Path, help="公众号运营指标 CSV，可省略")
     args = parser.parse_args(argv)
     config = AppConfig.load(config_dir=args.config_dir, data_dir=args.data_dir)
     attach_rotating_file_log(config.data_dir / "logs")
     db = Database(config.db_path)
+
+    if args.command == "analytics":
+        from zaocha2.analytics import AnalyticsReviewer
+        reviewer = AnalyticsReviewer(db)
+        if args.csv:
+            reviewer.import_csv(args.csv)
+        print(json.dumps(reviewer.build_weekly_report(), ensure_ascii=False, indent=2))
+        return 0
 
     if args.command == "cleanup":
         result = cleanup_old_run_caches(
@@ -213,7 +223,10 @@ def main(argv: list[str] | None = None) -> int:
         clusters = engine.rank_and_dedup(run_id, items)
         comp = ComplianceEngine(config, db)
 
-        min_score = float(config.editorial_style.get("editorial", {}).get("min_topic_score", 72.0))
+        ed = config.editorial_style.get("editorial", {})
+        min_score = float(ed.get("min_topic_score", 72.0))
+        if ed.get("default_mode") == "daily_briefing":
+            min_score = max(min_score, float(ed.get("daily_briefing", {}).get("top_min_score", 80)))
         top10_zh, eliminated = _evaluate_clusters(run_id, clusters, comp, min_score)
 
         acad_cnt = sum(1 for it in items if it.source_tier == "academic")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import gc
 import logging
 import resource
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,8 @@ def get_memory_snapshot() -> MemorySnapshot:
     if hwm_kb == 0.0:
         # 兜底使用 getrusage（Linux 下单位为 KB）
         hwm_kb = float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+        if sys.platform == 'darwin':  # macOS reports bytes
+            hwm_kb /= 1024.0
         rss_kb = rss_kb or hwm_kb
     return MemorySnapshot(rss_mb=round(rss_kb / 1024.0, 2), hwm_mb=round(hwm_kb / 1024.0, 2))
 

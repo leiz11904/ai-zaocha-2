@@ -6,12 +6,12 @@ editorial:
   normal_min_chars: 450
   normal_max_chars: 1100
   special_max_chars: 1600
-  special_topic_min_score: 88.0
+  special_topic_min_score: 90.0
   max_opening_chars: 105          # V3.0 05: 前100字内讲清发生了什么、谁发布了什么、为什么值得关注
   max_sentences_per_paragraph: 4
   title_target_max_chars: 26
   title_hard_max_chars: 32
-  candidate_title_count: 6        # V3.0 04: 至少生成5个不同方向的候选标题
+  candidate_title_count: 12        # V3.0 04: 至少生成5个不同方向的候选标题
   min_inline_images: 3            # V3.0 09: 按内容需要配图，不为凑数而硬堆同质图
   max_inline_images: 8
   cover_width: 900
@@ -20,16 +20,14 @@ editorial:
   dedup_window_days: 30
   min_qa_score: 85.0              # V3.0 12: 总分达到85分以上才允许进入公众号草稿箱
   max_qa_retries: 2
-  # 默认每日多热点快讯简报模式（参考“三条重点 + 其他值得看”，不固定单一主题；指定 --topic-keyword 时自动切换单主题深度稿）
+  # 自动选择单篇专题或主稿附零至三条快讯，指定关键词时沿用单篇模式
   default_mode: "daily_briefing"
   daily_briefing:
-    top_stories_count: 3
-    secondary_stories_min: 4
-    secondary_stories_max: 5
-    min_candidates_for_briefing: 5
-    top_min_score: 55.0
-    secondary_min_score: 42.0
-    max_chars: 1100
+    top_min_score: 80.0
+    secondary_min_score: 70.0
+    secondary_stories_max: 3
+    reader_review_min: 80
+    max_chars: 1200
   # 保留每日 3 个热门开源模型 + 3 条 AI 行业动态的合集生产配置
   daily_digest_quota:
     open_source_models: 3

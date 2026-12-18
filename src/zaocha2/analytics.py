@@ -21,6 +21,8 @@ class AnalyticsReviewer:
         with csv_path.open("r", encoding="utf-8-sig") as fh, self.db.transaction() as conn:
             reader = csv.DictReader(fh)
             for row in reader:
+                if not (row.get("draft_media_id") or "").strip() or not (row.get("stat_date") or "").strip():
+                    raise ValueError("每行须提供 draft_media_id 和 stat_date，防止数据覆盖")
                 conn.execute(
                     """
                     INSERT OR REPLACE INTO wechat_analytics
@@ -51,7 +53,11 @@ class AnalyticsReviewer:
     def build_weekly_report(self, limit: int = 14) -> dict[str, Any]:
         with self.db.transaction() as conn:
             rows = conn.execute(
-                "SELECT * FROM wechat_analytics ORDER BY stat_date DESC LIMIT ?",
+                """SELECT a.* FROM wechat_analytics a
+                   JOIN (SELECT draft_media_id, MAX(stat_date) AS last_date FROM wechat_analytics
+                         GROUP BY draft_media_id) b
+                   ON a.draft_media_id=b.draft_media_id AND a.stat_date=b.last_date
+                   ORDER BY a.stat_date DESC, a.id DESC LIMIT ?""",
                 (limit,),
             ).fetchall()
         records = [dict(r) for r in rows]
@@ -76,11 +82,21 @@ class AnalyticsReviewer:
             f"近期表现最佳标题风格为「{best_style}」，建议在标题竞争中适当提高该风格候选比例。",
         ]
         if avg_comp < 0.55:
-            recs.append("平均完读率低于 55%，建议将正文进一步收紧至 550~680 字并前置核心数据图。")
+            recs.append("平均完读率低于 55%，检查读者流失位置，优先删除重复背景、前置有用结论。")
         if avg_share_rate < 0.04:
-            recs.append("平均转发率低于 4%，建议强化『早茶结论』卡片的实用对比表格与可转发金句。")
+            recs.append("平均转发率低于 4%，尝试提供可复用的操作步骤或有依据的对比图。")
 
+        if len(records) < 5:
+            recs = ["有效文章不足5篇，暂不据此调整选题和标题。"]
+        groups = defaultdict(list)
+        for r in records:
+            groups[r["topic_category"] or "综合"].append(r)
         return {
+            "by_topic": {k: {"count": len(rows),
+                             "avg_reads": round(sum(r["read_count"] for r in rows) / len(rows), 1),
+                             "share_pct": round(100 * sum(r["share_count"] for r in rows)
+                                                / max(1, sum(r["read_count"] for r in rows)), 2)}
+                         for k, rows in groups.items()},
             "count": len(records),
             "avg_read": round(avg_read, 1),
             "avg_share_rate": round(avg_share_rate * 100, 2),

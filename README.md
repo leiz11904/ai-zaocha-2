@@ -2,12 +2,22 @@
 
 面向 Google Cloud Debian 13（4GB 内存）全新开发的轻量、国内合规、爆款导向的全自动精品微信公众号生产系统。
 
-## 核心特性
+## 每日选题与审稿
 
-- **国内合规优先**：内置独立可版本化合规规则库 [`config/compliance_rules.yaml`](config/compliance_rules.yaml)，默认规避公共事务/时政/军事/荐股/越狱/传闻红线；严格落实 **GB 45438-2025** AI 生成内容显式角标 + PNG 隐式元数据双标识；代码层物理禁用自动发布与原创声明。
-- **精品短文与科技杂志视觉**：每日默认围绕 1 个高价值 AI 热点产出 1 篇 500～800 字精品短文、10 选 1 标题竞争、1 张 `900×383` 封面 + 6～9 张正文插图（含 `matplotlib` 真实数据图表），通过程序化硬终审（宁缺毋滥，绝不降级输出）。
-- **极致轻量与资源隔离**：纯 Python + SQLite (WAL) + `systemd timer` + 原生内联 HTML；空闲常驻内存 0 MB，运行期 `systemd` 硬限 `MemoryMax=300M`（实测离线全流程峰值 `VmHWM` ~108 MB），绝不影响同机 OpenClaw 与微信服务。
-- **三重预算硬熔断与安全门禁**：单次调用 ≤ \$0.35、单篇 ≤ \$1.50、月度熔断 \$47.50（硬上限 \$50/月）；默认关闭付费 API 调用与真实草稿写入，需显式标志解锁。
+默认从完成合规、去重和一手取证的选题中选一篇主稿。原始评分至少 80 分，达到 90 分优先做独立专题。其余日期可附 0～3 条来自官方或开源发布渠道、评分至少 70 分的快讯。没有达标主稿就通知并跳过。配置见 [editorial_style.yaml](config/editorial_style.yaml)。
+
+正式采集时，主编按 12 个候选标题策划，独立模型只看候选文本和主稿证据。正文先做格式与事实检查，再从标题兑现、导语、场景、限制和信息增量五方面复审。总分至少 80 分、每项至少 10 分，且实用句和限制句均能在原文找到才可生图。文字最多返工两次。
+
+正文 AI 插图请求 4:5，官方原图保留比例。视觉复审按阅读顺序检查封面与每张正文图。标题、读者与图片复审使用既有 verification 模型和预算。交付目录中的 delivery_report.json 保留选题依据、评审、段落图位与费用。原有定时器、AI 标识、草稿回读和人工发布流程不变。
+
+## 运营复盘
+
+使用已有公众号数据，按每篇文章最新一行累计指标汇总最近 14 篇。导入时使用 UTF-8 CSV，列名为 draft_media_id、stat_date（YYYY-MM-DD）、title、topic_category、title_style、char_count、read_count、share_count、like_count、wow_count、completion_rate（0 到 1）、new_followers。每个日期和文章 ID 对应一个快照。不会自动抓取后台或根据少量样本直接改权重。
+
+```bash
+.venv/bin/zaocha2 --data-dir /var/lib/zaocha2 analytics --csv stats.csv
+.venv/bin/zaocha2 --data-dir /var/lib/zaocha2 analytics
+```
 
 ## 快速验证（零费用离线）
 

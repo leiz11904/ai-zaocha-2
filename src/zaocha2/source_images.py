@@ -281,7 +281,7 @@ def _compute_dhash_64(rgb_img: Image.Image) -> int:
 
 
 def _hamming_distance(a: int, b: int) -> int:
-    return (a ^ b).bit_count()
+    return bin(a ^ b).count("1")
 
 
 def _composite_to_clean_rgb(im: Image.Image) -> Image.Image:

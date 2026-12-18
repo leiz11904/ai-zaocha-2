@@ -302,13 +302,17 @@ class TopicEngine:
         score_visual = min(15.0, 5.5 + data_hits * 3.0 + visual_topic_bonus)
 
         # 5. 时效窗口 (15分 -> 与前四项 25+25+20+15 严格构成统一 100 分制)
-        newest_age_h = 72.0
+        newest_age_h = math.inf
         for it in group:
-            if not it.published_at:
+            if not it.published_at or it.timestamp_kind == "unknown":
                 continue
             try:
                 dt = datetime.fromisoformat(it.published_at.replace("Z", "+00:00"))
-                age_h = max(0.0, (now_utc - dt).total_seconds() / 3600.0)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                age_h = (now_utc - dt).total_seconds() / 3600.0
+                if age_h < 0:
+                    continue
                 newest_age_h = min(newest_age_h, age_h)
             except ValueError:
                 pass

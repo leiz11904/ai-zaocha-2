@@ -84,22 +84,11 @@ class WeChatFormatter:
 
         parts: list[str] = [
             f'<section style="font-family:-apple-system,BlinkMacSystemFont,\'PingFang SC\',\'Helvetica Neue\',sans-serif;'
-            f'color:{ink};font-size:15px;line-height:1.82;letter-spacing:0.4px;padding:4px 2px;">',
-            f'<p style="margin:0 0 16px;font-size:15px;line-height:1.82;color:{ink};">'
+            f'color:{ink};font-size:16px;line-height:1.8;letter-spacing:0.4px;padding:4px 2px;">',
+            f'<p style="margin:0 0 16px;font-size:16px;line-height:1.8;color:{ink};">'
             f"{_render_inline_bold(draft.opening)}</p>",
         ]
-        after_opening_insert_idx = len(parts)
-
-        # 收集正文小节中超出段落数的溢出槽位，以及任何未被分配到段落的正文配图，确保不丢图且绝不两图连堆
-        referenced_slots: list[str] = []
-        for sec in draft.sections:
-            for s in sec.get("image_slot_ids", []):
-                s_clean = str(s).strip()
-                if s_clean in asset_by_slot and s_clean not in referenced_slots:
-                    referenced_slots.append(s_clean)
-        unreferenced_slots = [sid for sid in asset_by_slot if sid not in referenced_slots]
-        overflow_queue: list[str] = []
-
+        # 图片仅跟随各小节明确声明的段落位置。遗漏或溢出由生产质检拒绝。
         for sec in draft.sections:
             raw_heading = str(sec.get("heading", "")).strip()
             heading = html.escape(raw_heading)
@@ -115,7 +104,7 @@ class WeChatFormatter:
                 for s in sec.get("image_slot_ids", [])
                 if str(s).strip() in asset_by_slot
             ]
-            # 严格图文交替：每段文字后最多穿插 1 张图，多余槽位进入 overflow_queue 由无图文本块承接
+            # 严格图文交替：每段文字后最多穿插 1 张图
             for p_idx, p_raw in enumerate(paras):
                 if p_raw.startswith(("• ", "- ", "· ")):
                     clean_bullet_body = p_raw[2:].strip()
@@ -127,45 +116,29 @@ class WeChatFormatter:
                     )
                 else:
                     parts.append(
-                        f'<p style="margin:0 0 16px;font-size:15px;line-height:1.82;color:{ink};">'
+                        f'<p style="margin:0 0 16px;font-size:16px;line-height:1.8;color:{ink};">'
                         f"{_render_inline_bold(p_raw)}</p>"
                     )
                 chosen_slot = ""
                 if p_idx < len(slots) and slots[p_idx] not in used_slots:
                     chosen_slot = slots[p_idx]
-                elif overflow_queue:
-                    chosen_slot = overflow_queue.pop(0)
-                elif unreferenced_slots:
-                    chosen_slot = unreferenced_slots.pop(0)
                 if chosen_slot:
                     img_html = _render_img_block(chosen_slot, heading_ctx=raw_heading)
                     if img_html:
                         parts.append(img_html)
 
-            for extra_slot in slots[len(paras):]:
-                if extra_slot not in used_slots and extra_slot not in overflow_queue:
-                    overflow_queue.append(extra_slot)
-
-        remaining_slots = [s for s in (overflow_queue + unreferenced_slots) if s not in used_slots]
-        # 优先在开头段落之后（首个小标题之前）承接 1 张溢出图，天然有文字隔开
-        if remaining_slots:
-            first_rem_html = _render_img_block(remaining_slots.pop(0))
-            if first_rem_html:
-                parts.insert(after_opening_insert_idx, first_rem_html)
+            # 兼容历史单篇稿，原小节多余图片仍留在该节，绝不挪给下一条新闻。
+            for slot in slots[len(paras):]:
+                if slot not in used_slots:
+                    parts.append(_render_img_block(slot, heading_ctx=raw_heading))
 
         # 自然收尾段落（不挂机械“早茶结论”或“编辑点评”招牌框）
         if draft.conclusion:
             parts.append(
                 f'<p style="margin:20px 0 16px;padding-top:14px;border-top:1px solid {border};'
-                f'font-size:15px;line-height:1.82;color:{ink};">'
+                f'font-size:16px;line-height:1.8;color:{ink};">'
                 f"{_render_inline_bold(draft.conclusion)}</p>"
             )
-
-        # 若仍有剩余图，置于结尾段之后
-        while remaining_slots:
-            rem_html = _render_img_block(remaining_slots.pop(0))
-            if rem_html:
-                parts.append(rem_html)
 
         # 注：原始信息来源与核查链接完整留存于 SQLite evidence_packs 与 delivery_report.json 备查，不在公众号正文底部展示裸链
 
@@ -237,6 +210,7 @@ class WeChatFormatter:
         from PIL import Image, ImageDraw, ImageFont
 
         font_candidates = [
+            "/System/Library/Fonts/STHeiti Medium.ttc",
             "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
             "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
             "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
@@ -349,8 +323,8 @@ class WeChatFormatter:
                 y += 16
                 if p_i < len(slots):
                     _schedule_inline_img(slots[p_i])
-            if len(slots) > len(paras) and not paras:
-                _schedule_inline_img(slots[0])
+            for extra in slots[len(paras):]:
+                _schedule_inline_img(extra)
 
         if draft.conclusion:
             y += 10
