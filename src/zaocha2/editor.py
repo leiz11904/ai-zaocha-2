@@ -176,6 +176,39 @@ class ChiefEditor:
                 c.score = 0
         titles = sorted(c.title for c in candidates if c.passed_compliance)
         if not titles:
+            raw_pool = [c.title for c in candidates if c.title][:6]
+            if raw_pool:
+                retry_resp = self.llm.generate_text(
+                    run_id=run_id,
+                    stage="title_compress_retry",
+                    tier="verification",
+                    response_mime_type="application/json",
+                    temperature=0.2,
+                    prompt=(
+                        "以下候选标题全部超出 63 字节（约 20 个汉字）上限或含未核实数字。"
+                        "请仅基于下方主稿证据，把它们改写精简为 6 个全新的中文标题："
+                        "每个标题严格 12～19 个汉字（UTF-8 <= 60 字节），严禁出现主稿没有的数字，不夸大。\n"
+                        '仅返回 JSON {"titles":["标题1","标题2",...]}。\n'
+                        f"原标题：{json.dumps(raw_pool, ensure_ascii=False)}\n主稿：{lead.to_prompt_json()}"
+                    ),
+                )
+                try:
+                    retry_data = json.loads(_strip_json_fences(retry_resp.text))
+                    retry_list = retry_data.get("titles", []) if isinstance(retry_data, dict) else []
+                except (ValueError, TypeError):
+                    retry_list = []
+                for rt in retry_list:
+                    t_clean = str(rt).strip()
+                    if (
+                        t_clean
+                        and 8 <= _visible_title_len(t_clean) <= self.hard_max_len
+                        and len(t_clean.encode()) <= 63
+                        and self.compliance.check_text(run_id, "title", t_clean).passed
+                        and not FactChecker.verify_article_numbers(t_clean, lead)
+                    ):
+                        titles.append(t_clean)
+                titles = sorted(set(titles))
+        if not titles:
             raise ValueError("没有符合字节预算且可核实的主稿标题")
         resp = self.llm.generate_text(
             run_id=run_id, stage="title_review", tier="verification", temperature=0.1,
