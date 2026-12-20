@@ -368,11 +368,14 @@ class Proofreader:
                 return cleaned, report
             revised["image_slot_ids"] = slots
 
+        p_title = str(pd.get("title") or cleaned.title).strip()
+        if len(p_title.encode("utf-8")) > 63 and len(cleaned.title.encode("utf-8")) <= 63:
+            p_title = cleaned.title
         p_opening = str(pd.get("opening") or cleaned.opening).strip()
         p_conclusion = str(pd.get("conclusion") or cleaned.conclusion).strip()
         p_body = serialize_body_markdown(p_opening, raw_sections, p_conclusion)
         candidate = ArticleDraft(
-            title=str(pd.get("title") or cleaned.title).strip(),
+            title=p_title,
             digest=fit_wechat_digest(str(pd.get("digest") or cleaned.digest).strip()),
             opening=p_opening,
             sections=raw_sections,
