@@ -155,3 +155,69 @@ def test_latest_snapshot_per_article(pipe, tmp_path):
     out = reviewer.build_weekly_report()
     assert out["count"] == 1 and out["by_topic"]["办公"]["share_pct"] == 2.0
     assert out["avg_read"] == 150
+
+
+def test_dedup_does_not_block_unrelated_hf_models_or_broad_vendor(pipe):
+    recent = [
+        {
+            "entity_fingerprint": "hugging face",
+            "title": "Hugging Face Trending Open Model: meta-models/Muse-Glimmer-1.5-30B",
+            "key_facts_json": json.dumps(["URL:https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B"]),
+        },
+        {
+            "entity_fingerprint": "google",
+            "title": "3 things we learned from Google AI summit",
+            "key_facts_json": json.dumps(["URL:https://blog.google/ai/3-things-we-learned"]),
+        },
+    ]
+    st_hf, _ = pipe.topic_engine._check_30d_dedup(
+        "Hugging Face Trending Open Model: deepseek-ai/DeepSeek-V4.1-Flash-1214 (image-text-to-text)",
+        "deepseek-ai,deepseek-v4.1,hugging face",
+        "DeepSeek-V4.1-Flash-1214 open weights multimodal model",
+        recent,
+        source_urls=["https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214"],
+    )
+    assert st_hf == "PASS"
+
+    st_same_hf, _ = pipe.topic_engine._check_30d_dedup(
+        "Hugging Face Trending Open Model: meta-models/Muse-Glimmer-1.5-30B",
+        "hugging face",
+        "Muse-Glimmer-1.5-30B trending",
+        recent,
+        source_urls=["https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B"],
+    )
+    assert st_same_hf == "DUPLICATE_BLOCKED"
+
+    st_google, _ = pipe.topic_engine._check_30d_dedup(
+        "EFF calls on Google to let everyone turn off AI in Search",
+        "google",
+        "EFF launches an AI-removing browser extension for Google Search",
+        recent,
+        source_urls=["https://techcrunch.com/2026/12/18/eff-google-search-ai"],
+    )
+    assert st_google == "PASS"
+
+
+def test_flagship_consumer_launch_scores_above_lead_threshold(pipe):
+    from datetime import datetime, timezone
+    from zaocha2.collector import RawItem
+
+    now = datetime(2026, 12, 21, 0, 0, tzinfo=timezone.utc)
+    item = RawItem(
+        source_name="OpenAI Blog",
+        source_url="https://openai.com/index/introducing-gpt-live-1-2",
+        source_tier="primary_official",
+        category="product_release",
+        title="Introducing GPT-Live-1.2 with full-duplex video",
+        summary="OpenAI is rolling out GPT-Live-1.2 with real-time full-duplex video and voice interaction.",
+        published_at="2026-12-19T16:00:00Z",
+        fetched_at="2026-12-21T00:00:00Z",
+        content_hash="gpt-live-1-2-hash",
+        timestamp_kind="published",
+        weight=1.0,
+        engagement={},
+    )
+    score, breakdown = pipe.topic_engine._score_cluster([item], now, [])
+    assert score >= 80.0, (score, breakdown)
+    assert breakdown["heat_basis"] == "PROXY_SIGNAL(official_flagship_release)"
+

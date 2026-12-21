@@ -36,12 +36,14 @@ PRODUCT_PRACTICAL_SIGNALS = [
     "price cut", "pricing", "降价", "免费", "free tier", "cost",
 ]
 
-# 维度2：信息差与读者切身价值（今天就能用/省钱/拿到权益/工程避坑）
+# 维度2：信息差与读者切身价值（今天就能用/省钱/拿到权益/工程避坑/C端交互大升级）
 INFO_GAP_AND_VALUE_SIGNALS = [
     "third-party", "membership", "ultra", "free", "price", "cost", "save", "credits", "quota",
     "how to", "hands-on", "real-world", "tested", "实测", "对比", "省钱", "权益", "门槛",
     "workflow", "developer", "local", "consumer gpu", "single gpu", "gb10", "mac mini",
     "open weights", "self-host", "replace", "migration", "升级", "降本", "提速",
+    "full-duplex", "real-time", "realtime", "voice", "video", "live", "multimodal",
+    "rolling out", "available now", "agent", "browser", "assistant",
 ]
 
 DATA_VISUAL_PATTERN = re.compile(
@@ -81,6 +83,12 @@ BOILERPLATE_STOPWORDS = {
     "hugging", "face", "trending", "open", "model", "weights", "trendingscore",
     "likes", "downloads", "tags", "transformers", "safetensors", "official",
     "release", "text-generation", "image-text-to-text",
+}
+
+# 宽泛的平台名或大厂名：不能仅凭单个平台/厂商词在文本毫无相似度的情况下误杀不同模型或不同事件
+BROAD_PLATFORM_OR_VENDOR_ENTS = {
+    "hugging face", "google", "openai", "anthropic", "meta", "microsoft",
+    "apple", "nvidia", "deepmind", "mistralai", "deepseek-ai", "github",
 }
 
 FLAGSHIP_LAUNCH_PATTERN = re.compile(
@@ -274,7 +282,10 @@ class TopicEngine:
             heat_basis = "PROXY_SIGNAL(github_official_release)"
         if heat_pts == 0.0:
             distinct_tiers = len(tiers)
-            if "primary_official" in tiers and distinct_tiers >= 2:
+            if "primary_official" in tiers and is_flagship_launch:
+                heat_pts = 16.0
+                heat_basis = "PROXY_SIGNAL(official_flagship_release)"
+            elif "primary_official" in tiers and distinct_tiers >= 2:
                 heat_pts = 15.0
                 heat_basis = "PROXY_SIGNAL(official_plus_community)"
             elif "primary_official" in tiers:
@@ -460,7 +471,18 @@ class TopicEngine:
                 )
 
             # 3. 实体指纹 Jaccard + 文本余弦相似度去重
-            ent_overlap = len(cand_ents & old_ents)
+            # 若双方均为不同模型词根的 Hugging Face 模型页，禁止因共享 "hugging face" 平台词而误杀
+            cand_hf_stem = _hf_repo_model_stem(source_urls[0]) if source_urls else ""
+            old_hf_stems = {
+                _hf_repo_model_stem(f"https://{u}")
+                for u in old_urls
+                if "huggingface.co/" in u
+            }
+            old_hf_stems.discard("")
+
+            shared_ents = cand_ents & old_ents
+            shared_specific = shared_ents - BROAD_PLATFORM_OR_VENDOR_ENTS
+            ent_overlap = len(shared_ents)
             ent_jaccard = (
                 ent_overlap / len(cand_ents | old_ents)
                 if (cand_ents and old_ents)
@@ -468,7 +490,17 @@ class TopicEngine:
             )
             text_sim = _cosine_sim(cand_vec, old_vec)
 
-            if ent_jaccard >= 0.5 or (ent_overlap >= 1 and min(len(cand_ents), len(old_ents)) == 1) or text_sim >= 0.45:
+            if cand_hf_stem and old_hf_stems and cand_hf_stem not in old_hf_stems and text_sim < 0.45:
+                continue
+
+            is_entity_dup = (
+                (bool(shared_specific) and (
+                    ent_jaccard >= 0.5
+                    or (min(len(cand_ents), len(old_ents)) == 1 and text_sim >= 0.15)
+                ))
+                or (ent_jaccard >= 0.5 and text_sim >= 0.28)
+            )
+            if is_entity_dup or text_sim >= 0.45:
                 new_progress_signals = [
                     kw
                     for kw in SUBSTANTIVE_PROGRESS_KEYWORDS
