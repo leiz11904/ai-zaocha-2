@@ -259,58 +259,68 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "run":
-        if args.skip_if_today_ready:
-            from datetime import datetime, timedelta, timezone
-            cst_today = (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%Y-%m-%d")
-            recent_cutoff = (datetime.now(timezone.utc) - timedelta(minutes=25)).isoformat()
-            with db.transaction() as conn:
-                ready_row = conn.execute(
-                    "SELECT run_id, draft_media_id FROM pipeline_runs "
-                    "WHERE run_date LIKE ? AND status = 'DRAFT_READY' LIMIT 1",
-                    (f"{cst_today}%",),
-                ).fetchone()
-                active_row = conn.execute(
-                    "SELECT run_id FROM pipeline_runs "
-                    "WHERE run_date LIKE ? AND status = 'RUNNING' AND started_at >= ? LIMIT 1",
-                    (f"{cst_today}%", recent_cutoff),
-                ).fetchone()
-            if ready_row:
-                print(json.dumps({
-                    "status": "SKIPPED_ALREADY_READY",
-                    "cst_date": cst_today,
-                    "existing_run_id": ready_row["run_id"],
-                    "draft_media_id": ready_row["draft_media_id"],
-                }, ensure_ascii=False, indent=2))
-                return 0
-            if active_row:
-                print(json.dumps({
-                    "status": "SKIPPED_RUN_IN_PROGRESS",
-                    "cst_date": cst_today,
-                    "active_run_id": active_row["run_id"],
-                }, ensure_ascii=False, indent=2))
-                return 0
-            if not args.run_date:
-                args.run_date = f"{cst_today}-watchdog"
+        import fcntl
+        from datetime import datetime, timedelta, timezone
 
-        ensure_disk_space(config.data_dir)
-        cleanup_old_run_caches(config.data_dir, retention_days=14, db_path=config.db_path)
-        if args.max_run_cost is not None:
-            config.models.setdefault("budget", {})["per_article_limit_usd"] = float(args.max_run_cost)
-        llm = GeminiClient(config, db, allow_paid_calls=args.allow_paid_api)
-        pipeline = ProductionPipeline(
-            config,
-            db,
-            llm,
-            allow_live_upload=args.allow_live_upload,
-            notify_dry_run=not args.send_notify,
-        )
-        outcome = pipeline.run(
-            run_date=args.run_date,
-            topic_keyword=args.topic_keyword,
-            run_env=args.env,
-        )
-        print(json.dumps(outcome.__dict__, ensure_ascii=False, indent=2))
-        return 0 if outcome.status in ("DRAFT_READY", "DRY_RUN_PASSED", "ABORTED_NO_TOPIC") else 1
+        config.data_dir.mkdir(parents=True, exist_ok=True)
+        lock_path = config.data_dir / "run.lock"
+        lock_fp = open(lock_path, "a+", encoding="utf-8")
+        try:
+            fcntl.flock(lock_fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            lock_fp.close()
+            cst_today = (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%Y-%m-%d")
+            print(json.dumps({
+                "status": "SKIPPED_RUN_IN_PROGRESS",
+                "cst_date": cst_today,
+                "lock_file": str(lock_path),
+            }, ensure_ascii=False, indent=2))
+            return 0 if args.skip_if_today_ready else 1
+
+        try:
+            if args.skip_if_today_ready:
+                cst_today = (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%Y-%m-%d")
+                with db.transaction() as conn:
+                    ready_row = conn.execute(
+                        "SELECT run_id, draft_media_id FROM pipeline_runs "
+                        "WHERE run_date LIKE ? AND status = 'DRAFT_READY' LIMIT 1",
+                        (f"{cst_today}%",),
+                    ).fetchone()
+                if ready_row:
+                    print(json.dumps({
+                        "status": "SKIPPED_ALREADY_READY",
+                        "cst_date": cst_today,
+                        "existing_run_id": ready_row["run_id"],
+                        "draft_media_id": ready_row["draft_media_id"],
+                    }, ensure_ascii=False, indent=2))
+                    return 0
+                if not args.run_date:
+                    args.run_date = f"{cst_today}-watchdog"
+
+            ensure_disk_space(config.data_dir)
+            cleanup_old_run_caches(config.data_dir, retention_days=14, db_path=config.db_path)
+            if args.max_run_cost is not None:
+                config.models.setdefault("budget", {})["per_article_limit_usd"] = float(args.max_run_cost)
+            llm = GeminiClient(config, db, allow_paid_calls=args.allow_paid_api)
+            pipeline = ProductionPipeline(
+                config,
+                db,
+                llm,
+                allow_live_upload=args.allow_live_upload,
+                notify_dry_run=not args.send_notify,
+            )
+            outcome = pipeline.run(
+                run_date=args.run_date,
+                topic_keyword=args.topic_keyword,
+                run_env=args.env,
+            )
+            print(json.dumps(outcome.__dict__, ensure_ascii=False, indent=2))
+            return 0 if outcome.status in ("DRAFT_READY", "DRY_RUN_PASSED", "ABORTED_NO_TOPIC") else 1
+        finally:
+            try:
+                fcntl.flock(lock_fp.fileno(), fcntl.LOCK_UN)
+            finally:
+                lock_fp.close()
 
     if args.command == "publish-existing":
         from zaocha2.publish_existing import publish_existing_run

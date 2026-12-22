@@ -294,3 +294,120 @@ def test_skip_if_today_ready_skips_when_draft_exists(tmp_path, capsys):
     assert out["draft_media_id"] == "media_existing_123"
 
 
+def test_hn_boilerplate_does_not_snowball_cluster_or_false_dedup(pipe):
+    from zaocha2.collector import RawItem
+
+    hn1 = RawItem(
+        source_name="Hacker News AI Real Heat",
+        source_url="https://kimi.moonshot.cn/k3.2-flash",
+        source_tier="community_real_heat",
+        category="community_discussion",
+        title="Kimi K3.2 Flash",
+        summary="Hacker News real community discussion (420 points, 180 comments): https://news.ycombinator.com/item?id=111",
+        published_at="2026-12-22T00:00:00Z",
+        fetched_at="2026-12-22T01:00:00Z",
+        content_hash="hn1",
+        engagement={"hn_points": 420, "hn_comments": 180},
+    )
+    hn2 = RawItem(
+        source_name="Hacker News AI Real Heat",
+        source_url="https://example.com/malicious-agent-skills",
+        source_tier="community_real_heat",
+        category="community_discussion",
+        title="4k malicious agent skills found in registry",
+        summary="Hacker News real community discussion (310 points, 95 comments): https://news.ycombinator.com/item?id=222",
+        published_at="2026-12-22T00:10:00Z",
+        fetched_at="2026-12-22T01:00:00Z",
+        content_hash="hn2",
+        engagement={"hn_points": 310, "hn_comments": 95},
+    )
+    groups = pipe.topic_engine.cluster_items([hn1, hn2])
+    assert len(groups) == 2
+
+    recent = [{
+        "entity_fingerprint": "claude",
+        "title": "I don't want your goddamn Claude output",
+        "key_facts_json": json.dumps([
+            "Hacker News real community discussion (500 points, 300 comments): https://news.ycombinator.com/item?id=999"
+        ]),
+    }]
+    st, _ = pipe.topic_engine._check_30d_dedup(
+        hn1.title, "kimi", f"{hn1.title} {hn1.summary}", recent, source_urls=[hn1.source_url]
+    )
+    assert st == "PASS"
+
+
+def test_rival_model_comparison_does_not_block_new_flagship(pipe):
+    recent = [{
+        "entity_fingerprint": "gpt-6.3,openai",
+        "title": "OpenAI Codex Release with GPT-6.3",
+        "key_facts_json": json.dumps(["URL:https://openai.com/index/gpt-6-3"]),
+    }]
+    st, _ = pipe.topic_engine._check_30d_dedup(
+        "刚刚，Claude 5.6 掀桌反击！霸榜力压 GPT-6.3",
+        "claude 5.6,gpt-6.3",
+        "Anthropic 发布 Claude 5.6 并在多项基准测试中超过 GPT-6.3",
+        recent,
+        source_urls=["https://www.ifanr.com/1659999"],
+    )
+    assert st == "PASS"
+
+
+def test_merge_with_recent_pool_preserves_engagement_and_isolates_test_runs(pipe):
+    from datetime import datetime, timezone
+    from zaocha2.collector import RawItem
+
+    now = datetime(2026, 12, 22, 0, 0, tzinfo=timezone.utc)
+    prod_run = pipe.db.get_or_create_run("precollect-20261222-2330")
+    test_run = pipe.db.get_or_create_run("2026-12-22-test")
+    pipe.collector.save_items(prod_run["run_id"], [
+        RawItem(
+            source_name="Hacker News AI Real Heat",
+            source_url="https://example.com/prod-story",
+            source_tier="community_real_heat",
+            category="community_discussion",
+            title="Prod HN Breaking AI Story",
+            summary="Fresh prod item",
+            published_at="2026-12-21T23:00:00+00:00",
+            fetched_at="2026-12-21T23:30:00+00:00",
+            content_hash="prod1",
+            engagement={"hn_points": 380, "hn_comments": 140},
+        )
+    ])
+    pipe.collector.save_items(test_run["run_id"], [
+        RawItem(
+            source_name="Hacker News AI Real Heat",
+            source_url="https://example.com/test-story",
+            source_tier="community_real_heat",
+            category="community_discussion",
+            title="Test Isolated Story",
+            summary="Should not leak into prod",
+            published_at="2026-12-21T23:00:00+00:00",
+            fetched_at="2026-12-21T23:30:00+00:00",
+            content_hash="test1",
+            engagement={"hn_points": 999},
+        )
+    ])
+    merged = pipe.collector.merge_with_recent_pool([], lookback_hours=4, now_utc=now)
+    urls = {it.source_url for it in merged}
+    assert "https://example.com/prod-story" in urls
+    assert "https://example.com/test-story" not in urls
+    prod_item = next(it for it in merged if it.source_url == "https://example.com/prod-story")
+    assert prod_item.engagement.get("hn_points") == 380
+
+
+def test_flock_skips_when_live_run_holds_lock(tmp_path, capsys):
+    import fcntl
+    from zaocha2.cli import main
+
+    lock_path = tmp_path / "run.lock"
+    with open(lock_path, "a+", encoding="utf-8") as fp:
+        fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        rc = main(["--data-dir", str(tmp_path), "run", "--skip-if-today-ready"])
+        fcntl.flock(fp.fileno(), fcntl.LOCK_UN)
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert out["status"] == "SKIPPED_RUN_IN_PROGRESS"
+
+
+

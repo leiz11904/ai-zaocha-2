@@ -422,14 +422,16 @@ class HotspotCollector:
         return final_items
 
     def save_items(self, run_id: str, items: list[RawItem]) -> None:
+        import json as _json
         with self.db.transaction() as conn:
             for it in items:
                 conn.execute(
                     """
                     INSERT OR IGNORE INTO raw_items
                     (run_id, source_name, source_tier, source_url, title, summary,
-                     published_at, fetched_at, content_hash, license_note)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     published_at, fetched_at, content_hash, license_note,
+                     engagement_json, timestamp_kind)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         run_id,
@@ -442,6 +444,8 @@ class HotspotCollector:
                         it.fetched_at,
                         it.content_hash,
                         it.license_note,
+                        _json.dumps(it.engagement or {}, ensure_ascii=False),
+                        it.timestamp_kind or "published",
                     ),
                 )
 
@@ -449,12 +453,14 @@ class HotspotCollector:
         self,
         current_items: list[RawItem],
         *,
+        run_id: str = "",
         lookback_hours: int = 4,
         now_utc: datetime | None = None,
     ) -> list[RawItem]:
-        """合并近几小时预采集池（如 06:00/06:30/07:00/07:30 预采集）中的线索，防止单次超时或早间突发漏采。"""
-        now = now_utc or datetime.now(timezone.utc)
-        cutoff_iso = (now - timedelta(hours=lookback_hours)).isoformat()
+        """合并近几小时预采集池（如 06:00/06:30/07:00/07:30 预采集）中的线索，还原真实互动指标并隔离测试运行。"""
+        import json as _json
+        now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        cutoff_iso = (now - timedelta(hours=lookback_hours)).isoformat(timespec="seconds")
         src_meta = {str(s.get("name", "")): s for s in self.config.sources.get("sources", [])}
 
         merged: list[RawItem] = list(current_items)
@@ -463,16 +469,21 @@ class HotspotCollector:
         with self.db.transaction() as conn:
             rows = conn.execute(
                 """
-                SELECT source_name, source_tier, source_url, title, summary,
-                       published_at, fetched_at, content_hash, license_note
+                SELECT run_id, source_name, source_tier, source_url, title, summary,
+                       published_at, fetched_at, content_hash, license_note,
+                       engagement_json, timestamp_kind
                 FROM raw_items
                 WHERE fetched_at >= ?
+                  AND lower(run_id) NOT LIKE '%test%'
+                  AND lower(run_id) NOT LIKE '%offline%'
+                  AND lower(run_id) NOT LIKE '%dry%'
+                  AND lower(run_id) NOT LIKE '%verify%'
                 ORDER BY fetched_at DESC
                 """,
                 (cutoff_iso,),
             ).fetchall()
 
-        added = 0
+        newly_added: list[RawItem] = []
         for row in rows:
             url = str(row["source_url"] or "").strip()
             norm_url = url.rstrip("/").lower()
@@ -481,29 +492,39 @@ class HotspotCollector:
             seen_urls.add(norm_url)
             meta = src_meta.get(str(row["source_name"]), {})
             pub_str = str(row["published_at"] or row["fetched_at"] or "")
-            merged.append(
-                RawItem(
-                    source_name=str(row["source_name"]),
-                    source_tier=str(row["source_tier"] or meta.get("tier", "community_real_heat")),
-                    source_url=url,
-                    title=str(row["title"] or ""),
-                    summary=str(row["summary"] or ""),
-                    published_at=pub_str,
-                    fetched_at=str(row["fetched_at"] or ""),
-                    content_hash=str(row["content_hash"] or ""),
-                    license_note=str(row["license_note"] or meta.get("license_note", "")),
-                    weight=float(meta.get("weight", 0.85)),
-                    lang=str(meta.get("lang", "en")),
-                    category=str(meta.get("category", "general")),
-                    source_class=str(meta.get("source_class", "official_release")),
-                    original_published_at=pub_str,
-                    timestamp_kind="published" if row["published_at"] else "unknown",
-                    engagement={},
-                )
+            try:
+                eng = _json.loads(row["engagement_json"] or "{}")
+                if not isinstance(eng, dict):
+                    eng = {}
+            except Exception:
+                eng = {}
+            ts_kind = str(row["timestamp_kind"] or ("published" if row["published_at"] else "unknown"))
+            item = RawItem(
+                source_name=str(row["source_name"]),
+                source_tier=str(row["source_tier"] or meta.get("tier", "community_real_heat")),
+                source_url=url,
+                title=str(row["title"] or ""),
+                summary=str(row["summary"] or ""),
+                published_at=pub_str,
+                fetched_at=str(row["fetched_at"] or ""),
+                content_hash=str(row["content_hash"] or ""),
+                license_note=str(row["license_note"] or meta.get("license_note", "")),
+                weight=float(meta.get("weight", 0.85)),
+                lang=str(meta.get("lang", "en")),
+                category=str(meta.get("category", "general")),
+                source_class=str(meta.get("source_class", "official_release")),
+                original_published_at=pub_str,
+                timestamp_kind=ts_kind,
+                engagement=eng,
             )
-            added += 1
+            merged.append(item)
+            newly_added.append(item)
 
-        if added:
-            logger.info("已合并近 %d 小时预采集池中的 %d 条补充线索（总池 %d 条）", lookback_hours, added, len(merged))
-        return self._enforce_academic_cap(merged)
+        final_items = self._enforce_academic_cap(merged)
+        if newly_added:
+            if run_id:
+                final_urls = {it.source_url for it in final_items}
+                self.save_items(run_id, [it for it in newly_added if it.source_url in final_urls])
+            logger.info("已合并近 %d 小时预采集池中的 %d 条补充线索（总池 %d 条）", lookback_hours, len(newly_added), len(final_items))
+        return final_items
 

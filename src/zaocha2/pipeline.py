@@ -365,7 +365,7 @@ class ProductionPipeline:
             items: list[RawItem] = self.collector.ingest_offline_items(run_id, offline_items)
         else:
             items = self.collector.collect_live(run_id, now_utc=now_utc)
-            items = self.collector.merge_with_recent_pool(items, lookback_hours=4, now_utc=now_utc)
+            items = self.collector.merge_with_recent_pool(items, run_id=run_id, lookback_hours=4, now_utc=now_utc)
         mem = get_memory_snapshot()
         self.db.update_run_stage(run_id, "COLLECTED", peak_rss_mb=mem.hwm_mb)
 
@@ -488,6 +488,8 @@ class ProductionPipeline:
                     )
                     excluded_hashes.add(selected_cluster.topic_hash)
                     continue
+                if cand_try > 1:
+                    break
                 raise
 
             self.db.update_run_stage(

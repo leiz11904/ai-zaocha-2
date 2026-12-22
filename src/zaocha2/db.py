@@ -57,6 +57,8 @@ CREATE TABLE IF NOT EXISTS raw_items (
     fetched_at TEXT NOT NULL,
     content_hash TEXT NOT NULL,
     license_note TEXT NOT NULL DEFAULT '',
+    engagement_json TEXT NOT NULL DEFAULT '{}',
+    timestamp_kind TEXT NOT NULL DEFAULT 'published',
     UNIQUE(run_id, source_url),
     FOREIGN KEY(run_id) REFERENCES pipeline_runs(run_id) ON DELETE CASCADE
 );
@@ -226,6 +228,11 @@ class Database:
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(published_topics)").fetchall()}
             if "run_env" not in cols:
                 conn.execute("ALTER TABLE published_topics ADD COLUMN run_env TEXT NOT NULL DEFAULT 'prod'")
+            raw_cols = {r["name"] for r in conn.execute("PRAGMA table_info(raw_items)").fetchall()}
+            if "engagement_json" not in raw_cols:
+                conn.execute("ALTER TABLE raw_items ADD COLUMN engagement_json TEXT NOT NULL DEFAULT '{}'")
+            if "timestamp_kind" not in raw_cols:
+                conn.execute("ALTER TABLE raw_items ADD COLUMN timestamp_kind TEXT NOT NULL DEFAULT 'published'")
         try:
             os.chmod(self.db_path, 0o600)
         except OSError:

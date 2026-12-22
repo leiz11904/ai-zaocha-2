@@ -86,6 +86,9 @@ BOILERPLATE_STOPWORDS = {
     "hugging", "face", "trending", "open", "model", "weights", "trendingscore",
     "likes", "downloads", "tags", "transformers", "safetensors", "official",
     "release", "text-generation", "image-text-to-text",
+    # HN 统一摘要模板词：严禁把不同 HN 讨论帖粘成雪球簇或误命中 30 天去重
+    "hacker", "news", "real", "community", "discussion", "points", "comments",
+    "https", "http", "news.ycombinator.com", "ycombinator", "item", "url",
 }
 
 # 宽泛的平台名或大厂名：不能仅凭单个平台/厂商词在文本毫无相似度的情况下误杀不同模型或不同事件
@@ -95,9 +98,10 @@ BROAD_PLATFORM_OR_VENDOR_ENTS = {
 }
 
 FLAGSHIP_LAUNCH_PATTERN = re.compile(
-    r"\b(introducing\s+(?:google\s+)?(?:gpt|claude|gemini|antigravity|o\d|sora|veo|codex|deepseek|qwen)|"
+    r"\b(introducing\s+(?:google\s+|openai\s+|anthropic\s+)?(?:gpt|claude|gemini|antigravity|voyager|o\d|sora|veo|codex|deepseek|qwen)|"
     r"antigravity\s+(?:on\s+android|mobile|app|2\.0)|"
-    r"gpt-[567](?:\.\d+)?|claude[\s\-]?(?:4|4\.5|5|5\.5|opus|sonnet|duet)|"
+    r"gpt-[567](?:\.\d+)?|gpt-(?:ada|live|omni)(?:-[\d\.]+)?|"
+    r"claude[\s\-]?(?:4|4\.5|5|5\.5|5\.6|opus|sonnet|duet)|"
     r"gemini[\s\-]?[345](?:\.\d+)?|deepseek[\s\-]?(?:v3|v4|r2|r3)|"
     r"qwen[\s\-]?[34](?:\.\d+)?|kimi[\s\-]?k\d|minimax|step-[23])\b",
     re.IGNORECASE,
@@ -463,9 +467,16 @@ class TopicEngine:
                 )
 
             # 2. 精确模型/版本标识去重（如 Qwen4-35B-A3B、GPT-6.3）：即使聚类混入其他条目稀释了 entity_fingerprint 也能精准拦截
+            # 但若新标题同时包含「未报道过的全新模型版本」（如 Claude Opus 5.6 对比力压 GPT-6.3），不应因提及竞品基线模型而误杀
             old_models = self._extract_versioned_model_ids(f"{old_title} {old_facts}")
             shared_models = cand_primary_models & old_models
-            if shared_models:
+            title_models = self._extract_versioned_model_ids(title)
+            shared_families = {re.split(r"[\-\d]", m, maxsplit=1)[0] for m in shared_models}
+            has_brand_new_rival_model = any(
+                m not in old_models and re.split(r"[\-\d]", m, maxsplit=1)[0] not in shared_families
+                for m in title_models
+            )
+            if shared_models and not has_brand_new_rival_model:
                 same_any_url = bool(cand_urls & old_urls)
                 is_hf_trending = "huggingface.co/" in primary_url
                 title_lower = title.lower()
