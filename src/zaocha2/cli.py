@@ -215,7 +215,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "collect-score":
         ensure_disk_space(config.data_dir)
-        run_rec = db.get_or_create_run(args.run_date or "dry-collect")
+        from datetime import datetime, timezone
+        default_rd = f"precollect-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M')}"
+        run_rec = db.get_or_create_run(args.run_date or default_rd)
         run_id = run_rec["run_id"]
         collector = HotspotCollector(config, db)
         items = collector.collect_live(run_id)

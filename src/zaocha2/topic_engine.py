@@ -18,6 +18,7 @@ from zaocha2.db import Database
 ENTITY_PATTERN = re.compile(
     r"\b(openai|gpt-?[\d\.a-z]+|o[134]-?[a-z]*|anthropic|claude[\s\-]?[\d\.a-z]*|"
     r"google|deepmind|gemini[\s\-]?[\d\.a-z]*|google\s*ai\s*ultra|nano\s*banana[\s\d\.]*|"
+    r"antigravity|notebooklm|perplexity|grok[\s\-]?[\d\.a-z]*|manus|"
     r"deepseek[\s\-]?[a-z\d\.]*|qwen[\s\-]?[\d\.a-z]*|kimi[\s\-]?[a-z\d\.]*|"
     r"llama[\s\-]?[\d\.a-z]*|mistral[\s\-]?[\d\.a-z]*|cursor|windsurf|devin|codex|cline|"
     r"sora|veo|midjourney|hugging\s*face|nvidia|gb10|dgx\s*spark|rtx\s*\d+[a-z]*|"
@@ -29,7 +30,8 @@ ENTITY_PATTERN = re.compile(
 # 维度1：产品发布 / 编程工具 / 开源权重 / AI硬件实测 / 会员权益 / 价格变动
 PRODUCT_PRACTICAL_SIGNALS = [
     "open source", "open-source", "open weights", "开源", "release", "v0.", "v1.", "v2.",
-    "coding agent", "claude code", "codex", "cursor", "cli", "sdk", "api", "plugin",
+    "coding agent", "claude code", "codex", "cursor", "antigravity", "cli", "sdk", "api", "plugin",
+    "mobile app", "android", "ios", "iphone", "手机版", "客户端", "上线",
     "dgx spark", "gb10", "rtx", "blackwell", "apple silicon", "local", "本地部署", "实测",
     "hands-on", "benchmark", "throughput", "tok/s", "latency", "quantization", "fp8",
     "ultra", "pro plan", "subscription", "third-party", "credits", "quota", "权益", "会员",
@@ -44,6 +46,7 @@ INFO_GAP_AND_VALUE_SIGNALS = [
     "open weights", "self-host", "replace", "migration", "升级", "降本", "提速",
     "full-duplex", "real-time", "realtime", "voice", "video", "live", "multimodal",
     "rolling out", "available now", "agent", "browser", "assistant",
+    "mobile app", "android", "ios", "iphone", "手机", "远程",
 ]
 
 DATA_VISUAL_PATTERN = re.compile(
@@ -92,7 +95,8 @@ BROAD_PLATFORM_OR_VENDOR_ENTS = {
 }
 
 FLAGSHIP_LAUNCH_PATTERN = re.compile(
-    r"\b(introducing\s+(?:gpt|claude|gemini|o\d|sora|veo|codex|deepseek|qwen)|"
+    r"\b(introducing\s+(?:google\s+)?(?:gpt|claude|gemini|antigravity|o\d|sora|veo|codex|deepseek|qwen)|"
+    r"antigravity\s+(?:on\s+android|mobile|app|2\.0)|"
     r"gpt-[567](?:\.\d+)?|claude[\s\-]?(?:4|4\.5|5|5\.5|opus|sonnet|duet)|"
     r"gemini[\s\-]?[345](?:\.\d+)?|deepseek[\s\-]?(?:v3|v4|r2|r3)|"
     r"qwen[\s\-]?[34](?:\.\d+)?|kimi[\s\-]?k\d|minimax|step-[23])\b",

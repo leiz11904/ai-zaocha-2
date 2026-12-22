@@ -1,0 +1,28 @@
+[Unit]
+Description=热乎的AI早茶 2.0 早间增量热点预采集任务（零AI费用，供 08:00 正式生成合并使用）
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=Andy
+Group=Andy
+WorkingDirectory=/opt/zaocha2
+Environment=HOME=/home/Andy
+Environment=ZAOCHA2_CONFIG_DIR=/opt/zaocha2/config
+Environment=ZAOCHA2_DATA_DIR=/var/lib/zaocha2
+ExecStart=/opt/zaocha2/.venv/bin/zaocha2 collect-score
+
+# 轻量化约束：短时采集完即退出，不常驻内存
+MemoryHigh=300M
+MemoryMax=450M
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStartSec=300
+
+NoNewPrivileges=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

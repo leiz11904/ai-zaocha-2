@@ -1,0 +1,15 @@
+[Unit]
+Description=热乎的AI早茶 2.0 每日 06:00-07:30 每半小时预采集触发器（北京时间）
+
+[Timer]
+# 每日北京时间 06:00、06:30、07:00、07:30 各采集一次，08:00 由 zaocha2-daily.timer 合并生成并推送草稿箱
+OnCalendar=*-*-* 06:00:00 Asia/Shanghai
+OnCalendar=*-*-* 06:30:00 Asia/Shanghai
+OnCalendar=*-*-* 07:00:00 Asia/Shanghai
+OnCalendar=*-*-* 07:30:00 Asia/Shanghai
+AccuracySec=15s
+Persistent=false
+Unit=zaocha2-precollect.service
+
+[Install]
+WantedBy=timers.target

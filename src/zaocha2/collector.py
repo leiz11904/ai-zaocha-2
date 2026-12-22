@@ -21,9 +21,10 @@ from zaocha2.db import Database, utc_now_iso
 logger = logging.getLogger("zaocha2.collector")
 
 AI_RELEVANCE_PATTERN = re.compile(
-    r"\b(ai|llm|gpt|claude|gemini|deepseek|qwen|kimi|llama|mistral|openai|anthropic|"
+    r"\b(ai|llm|gpt|claude|claude\s*code|gemini|antigravity|notebooklm|jules|perplexity|grok|manus|openclaw|"
+    r"deepseek|qwen|kimi|llama|mistral|openai|anthropic|"
     r"deepmind|hugging\s*face|nvidia|gb10|dgx|blackwell|cuda|gpu|npu|vllm|ollama|llama\.cpp|"
-    r"agent|coding\s*agent|copilot|cursor|windsurf|codex|mcp|rag|inference|quantization|"
+    r"agent|coding\s*agent|vibe\s*coding|copilot|cursor|windsurf|codex|mcp|rag|inference|quantization|"
     r"fine-?tun|open\s*weights?|benchmark|swe-bench|multimodal|diffusion|sora|veo|nano\s*banana)\b"
     r"|(人工智能|大模型|开源模型|智能体|算力|显卡|推理|微调|编程助手|具身智能|多模态|通义千问|深度求索|智谱|豆包|月之暗面)",
     re.IGNORECASE,
@@ -443,3 +444,66 @@ class HotspotCollector:
                         it.license_note,
                     ),
                 )
+
+    def merge_with_recent_pool(
+        self,
+        current_items: list[RawItem],
+        *,
+        lookback_hours: int = 4,
+        now_utc: datetime | None = None,
+    ) -> list[RawItem]:
+        """合并近几小时预采集池（如 06:00/06:30/07:00/07:30 预采集）中的线索，防止单次超时或早间突发漏采。"""
+        now = now_utc or datetime.now(timezone.utc)
+        cutoff_iso = (now - timedelta(hours=lookback_hours)).isoformat()
+        src_meta = {str(s.get("name", "")): s for s in self.config.sources.get("sources", [])}
+
+        merged: list[RawItem] = list(current_items)
+        seen_urls = {it.source_url.strip().rstrip("/").lower() for it in current_items if it.source_url}
+
+        with self.db.transaction() as conn:
+            rows = conn.execute(
+                """
+                SELECT source_name, source_tier, source_url, title, summary,
+                       published_at, fetched_at, content_hash, license_note
+                FROM raw_items
+                WHERE fetched_at >= ?
+                ORDER BY fetched_at DESC
+                """,
+                (cutoff_iso,),
+            ).fetchall()
+
+        added = 0
+        for row in rows:
+            url = str(row["source_url"] or "").strip()
+            norm_url = url.rstrip("/").lower()
+            if not norm_url or norm_url in seen_urls:
+                continue
+            seen_urls.add(norm_url)
+            meta = src_meta.get(str(row["source_name"]), {})
+            pub_str = str(row["published_at"] or row["fetched_at"] or "")
+            merged.append(
+                RawItem(
+                    source_name=str(row["source_name"]),
+                    source_tier=str(row["source_tier"] or meta.get("tier", "community_real_heat")),
+                    source_url=url,
+                    title=str(row["title"] or ""),
+                    summary=str(row["summary"] or ""),
+                    published_at=pub_str,
+                    fetched_at=str(row["fetched_at"] or ""),
+                    content_hash=str(row["content_hash"] or ""),
+                    license_note=str(row["license_note"] or meta.get("license_note", "")),
+                    weight=float(meta.get("weight", 0.85)),
+                    lang=str(meta.get("lang", "en")),
+                    category=str(meta.get("category", "general")),
+                    source_class=str(meta.get("source_class", "official_release")),
+                    original_published_at=pub_str,
+                    timestamp_kind="published" if row["published_at"] else "unknown",
+                    engagement={},
+                )
+            )
+            added += 1
+
+        if added:
+            logger.info("已合并近 %d 小时预采集池中的 %d 条补充线索（总池 %d 条）", lookback_hours, added, len(merged))
+        return self._enforce_academic_cap(merged)
+

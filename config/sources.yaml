@@ -25,6 +25,17 @@ sources:
     lang: "en"
     license_note: "Google 官方 AI 产品与权益发布博客"
 
+  - name: "Google Antigravity Blog"
+    url: "https://antigravity.google/blog/rss.xml"
+    type: "rss"
+    tier: "primary_official"
+    source_class: "official_release"
+    category: "consumer_ai_product"
+    weight: 1.05
+    max_items: 8
+    lang: "en"
+    license_note: "Google Antigravity 官方产品与移动端/Agent 发布博客"
+
   - name: "Google DeepMind Blog"
     url: "https://deepmind.google/blog/rss.xml"
     type: "rss"

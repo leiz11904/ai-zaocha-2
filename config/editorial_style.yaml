@@ -23,7 +23,7 @@ editorial:
   # 自动选择单篇专题或主稿附零至三条快讯，指定关键词时沿用单篇模式
   default_mode: "daily_briefing"
   daily_briefing:
-    top_min_score: 80.0
+    top_min_score: 74.0
     secondary_min_score: 70.0
     secondary_stories_max: 3
     reader_review_min: 80
