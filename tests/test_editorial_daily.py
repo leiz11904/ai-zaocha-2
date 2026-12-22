@@ -221,3 +221,76 @@ def test_flagship_consumer_launch_scores_above_lead_threshold(pipe):
     assert score >= 80.0, (score, breakdown)
     assert breakdown["heat_basis"] == "PROXY_SIGNAL(official_flagship_release)"
 
+
+def test_staleness_penalty_and_fresh_cn_consumer_breakout(pipe):
+    from datetime import datetime, timezone
+    from zaocha2.collector import RawItem
+
+    now = datetime(2026, 12, 22, 0, 0, tzinfo=timezone.utc)
+    stale_item = RawItem(
+        source_name="Hugging Face Trending Models",
+        source_url="https://huggingface.co/someorg/Old-Model-30B",
+        source_tier="open_source_release",
+        category="open_source_model",
+        title="Hugging Face Trending Open Model: someorg/Old-Model-30B",
+        summary="Open weights model released 4 days ago.",
+        published_at="2026-12-18T00:00:00Z",
+        fetched_at="2026-12-22T00:00:00Z",
+        content_hash="stale-hash",
+        timestamp_kind="published",
+        weight=0.85,
+        engagement={"hf_trending_score": 500.0, "hf_likes": 1200},
+    )
+    stale_score, stale_bd = pipe.topic_engine._score_cluster([stale_item], now, [])
+    assert stale_bd["staleness_penalty"] == -10.0
+    assert stale_bd["recency_15"] == 2.0
+
+    fresh_cn = RawItem(
+        source_name="爱范儿 AI 科技",
+        source_url="https://www.ifanr.com/1654321",
+        source_tier="cn_signal",
+        category="cn_consumer_ai",
+        title="谷歌上线手机版 Antigravity，普通人也能躺床上用手机指挥 AI 写代码",
+        summary="Google Antigravity 正式推出 Android 和 iOS 原生手机 App，支持远程审批任务。",
+        published_at="2026-12-21T20:00:00Z",
+        fetched_at="2026-12-22T00:00:00Z",
+        content_hash="fresh-cn-hash",
+        timestamp_kind="published",
+        weight=0.95,
+        engagement={},
+    )
+    cn_score, cn_bd = pipe.topic_engine._score_cluster([fresh_cn], now, [])
+    assert cn_bd["heat_basis"] == "PROXY_SIGNAL(cn_fresh_consumer_breakout)"
+    assert cn_bd["real_community_heat_20"] == 13.0
+    assert cn_score > stale_score
+
+
+def test_llm_topic_curation_reranks_mass_appeal_first(pipe):
+    c0 = story("NicheKernel", 82)
+    c1 = story("GoogleAntigravityApp", 78)
+    pipe.llm.mock_text_handler = lambda stage, prompt, tier: json.dumps(
+        {"ranked_indices": [1, 0], "top_reason": "大众手机端新品，24h内最新"}
+    )
+    ranked = pipe._rerank_candidates_with_llm("run-curate", [c0, c1])
+    assert ranked[0] is c1 and ranked[1] is c0
+
+
+def test_skip_if_today_ready_skips_when_draft_exists(tmp_path, capsys):
+    from datetime import datetime, timedelta, timezone
+    from zaocha2.cli import main
+    from zaocha2.config import AppConfig
+    from zaocha2.db import Database
+
+    cfg = AppConfig.load(data_dir=tmp_path)
+    db = Database(cfg.db_path)
+    cst_today = (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%Y-%m-%d")
+    rec = db.get_or_create_run(f"{cst_today}-v1")
+    db.update_run_stage(rec["run_id"], "NOTIFIED", status="DRAFT_READY", draft_media_id="media_existing_123", finished=True)
+
+    rc = main(["--data-dir", str(tmp_path), "run", "--skip-if-today-ready"])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert out["status"] == "SKIPPED_ALREADY_READY"
+    assert out["draft_media_id"] == "media_existing_123"
+
+

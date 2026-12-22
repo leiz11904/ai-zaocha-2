@@ -2,8 +2,8 @@
 # 明确区分 4 类信源：official_release(官方发布) / hands_on_review(独立实测) / community_discussion(第三方社区文章) / reprint_signal(转载资讯线索)
 # 严格控制学术论文在候选池中的占比 <= 10%
 collection:
-  lookback_hours: 72
-  cn_lookback_hours: 72
+  lookback_hours: 48
+  cn_lookback_hours: 48
   max_items_per_source: 12
   max_total_items: 140
   max_academic_ratio: 0.10
@@ -261,6 +261,53 @@ sources:
     require_ai_filter: true
     lang: "zh"
     license_note: "国内大众消费级 AI 与数码科技快讯线索"
+
+  - name: "The Decoder AI"
+    url: "https://the-decoder.com/feed/"
+    type: "rss"
+    tier: "primary_official"
+    source_class: "official_release"
+    category: "consumer_ai_news"
+    weight: 1.0
+    max_items: 10
+    lang: "en"
+    license_note: "The Decoder 全球 AI 产品与模型实时快讯"
+
+  - name: "Android Authority AI"
+    url: "https://www.androidauthority.com/feed/"
+    type: "rss"
+    tier: "community_real_heat"
+    source_class: "hands_on_review"
+    category: "consumer_ai_product"
+    weight: 0.95
+    max_items: 8
+    require_ai_filter: true
+    lang: "en"
+    license_note: "Android/Google 消费级 AI App 与硬件实测快讯"
+
+  - name: "爱范儿 AI 科技"
+    url: "https://www.ifanr.com/feed"
+    type: "rss"
+    tier: "cn_signal"
+    source_class: "reprint_signal"
+    category: "cn_consumer_ai"
+    weight: 0.95
+    max_items: 8
+    require_ai_filter: true
+    lang: "zh"
+    license_note: "国内大众消费科技与 AI 热点深度快讯"
+
+  - name: "少数派 AI 科技"
+    url: "https://sspai.com/feed"
+    type: "rss"
+    tier: "cn_signal"
+    source_class: "hands_on_review"
+    category: "cn_consumer_ai"
+    weight: 0.90
+    max_items: 6
+    require_ai_filter: true
+    lang: "zh"
+    license_note: "面向普通用户的 AI 效率工具与每日科技早报"
 
   # 三、开源热门模型与 AI 工具（降低常规小版本补丁权重，避免刷屏）
   - name: "Hugging Face Trending Models"

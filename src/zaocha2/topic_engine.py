@@ -264,11 +264,27 @@ class TopicEngine:
             perk_or_hw_bonus += 6.0
         score_info_gap = min(25.0, 6.0 + gap_hits * 3.5 + perk_or_hw_bonus)
 
+        # 提前计算最新时效（供热度保底与陈旧扣分共用）
+        newest_age_h = math.inf
+        for it in group:
+            if not it.published_at or it.timestamp_kind == "unknown":
+                continue
+            try:
+                dt = datetime.fromisoformat(it.published_at.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                age_h = (now_utc - dt).total_seconds() / 3600.0
+                if age_h < 0:
+                    continue
+                newest_age_h = min(newest_age_h, age_h)
+            except ValueError:
+                pass
+
         # 3. 真实社区热度与讨论深度 (20分)：严禁把媒体转载数直接等同于热度
         max_hn_pts = max((int(it.engagement.get("hn_points", 0)) for it in group), default=0)
         max_hn_cmts = max((int(it.engagement.get("hn_comments", 0)) for it in group), default=0)
         max_hf_trend = max((float(it.engagement.get("hf_trending_score", 0.0)) for it in group), default=0.0)
-        max_hf_likes = max((int(it.engagement.get("hf_likes", 0)) for it in group), default=0)
+        max_hf_likes = max((int(it.engagement.get("hf_likes", 0)) for it in group), default=0.0)
         has_gh_release = any(it.engagement.get("github_release") for it in group)
 
         heat_pts = 0.0
@@ -299,8 +315,17 @@ class TopicEngine:
                 heat_pts = 12.5
                 heat_basis = "PROXY_SIGNAL(independent_engineer_review)"
             elif "cn_signal" in tiers:
-                heat_pts = 8.0
-                heat_basis = "PROXY_SIGNAL(cn_reprint_signal_only)"
+                is_fresh_cn_consumer = (
+                    newest_age_h <= 24
+                    and bool(categories & {"cn_consumer_ai", "cn_product_signal"})
+                    and bool(_extract_entities(combined_text))
+                )
+                if is_fresh_cn_consumer:
+                    heat_pts = 13.0
+                    heat_basis = "PROXY_SIGNAL(cn_fresh_consumer_breakout)"
+                else:
+                    heat_pts = 8.0
+                    heat_basis = "PROXY_SIGNAL(cn_reprint_signal_only)"
             else:
                 heat_pts = 4.0
                 heat_basis = "UNKNOWN(no_engagement_data)"
@@ -316,31 +341,18 @@ class TopicEngine:
         ) else 0.0
         score_visual = min(15.0, 5.5 + data_hits * 3.0 + visual_topic_bonus)
 
-        # 5. 时效窗口 (15分 -> 与前四项 25+25+20+15 严格构成统一 100 分制)
-        newest_age_h = math.inf
-        for it in group:
-            if not it.published_at or it.timestamp_kind == "unknown":
-                continue
-            try:
-                dt = datetime.fromisoformat(it.published_at.replace("Z", "+00:00"))
-                if dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=timezone.utc)
-                age_h = (now_utc - dt).total_seconds() / 3600.0
-                if age_h < 0:
-                    continue
-                newest_age_h = min(newest_age_h, age_h)
-            except ValueError:
-                pass
+        # 5. 时效窗口 (15分 -> 与前四项 25+25+20+15 严格构成统一 100 分制；超过 48 小时施加强陈旧扣分防止旧模型霸榜)
         if newest_age_h <= 12:
             score_recency = 15.0
         elif newest_age_h <= 24:
-            score_recency = 13.5
+            score_recency = 14.0
+        elif newest_age_h <= 36:
+            score_recency = 10.5
         elif newest_age_h <= 48:
-            score_recency = 11.5
-        elif newest_age_h <= 72:
-            score_recency = 9.0
+            score_recency = 7.5
         else:
-            score_recency = 4.0
+            score_recency = 2.0
+        staleness_penalty = -10.0 if (newest_age_h > 48 and newest_age_h < math.inf) else 0.0
 
         # 6. 纯学术来源抑制 & 晦涩小版本补丁/后端底层库降权（避免 v0.40.22 更新日志或 GraphQL 插件挤压大众关心的重磅热点）
         academic_penalty = -18.0 if tiers == {"academic"} else 0.0
@@ -367,10 +379,12 @@ class TopicEngine:
             "real_community_heat_20": round(score_real_heat, 2),
             "visual_data_15": round(score_visual, 2),
             "recency_15": round(score_recency, 2),
+            "staleness_penalty": staleness_penalty,
             "academic_penalty": academic_penalty,
             "dev_changelog_penalty": dev_changelog_penalty,
             "human_feedback_adj": feedback_adj,
             "heat_basis": heat_basis,
+            "newest_age_hours": round(newest_age_h, 1) if newest_age_h < math.inf else None,
         }
         numeric_sum = (
             breakdown["practical_value_25"]
@@ -378,6 +392,7 @@ class TopicEngine:
             + breakdown["real_community_heat_20"]
             + breakdown["visual_data_15"]
             + breakdown["recency_15"]
+            + breakdown["staleness_penalty"]
             + breakdown["academic_penalty"]
             + breakdown["dev_changelog_penalty"]
             + breakdown["human_feedback_adj"]

@@ -1,0 +1,32 @@
+[Unit]
+Description=热乎的AI早茶 2.0 08:15 自动巡检与单次有界补救任务（今日已入库则零费用跳过）
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=Andy
+Group=Andy
+WorkingDirectory=/opt/zaocha2
+EnvironmentFile=/etc/zaocha2/secrets.env
+Environment=HOME=/home/Andy
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=PATH=/home/Andy/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+Environment=ZAOCHA2_CONFIG_DIR=/opt/zaocha2/config
+Environment=ZAOCHA2_DATA_DIR=/var/lib/zaocha2
+Environment=OPENCLAW_CHANNEL=openclaw-weixin
+Environment=OPENCLAW_ACCOUNT=079495a8193b-im-bot
+ExecStart=/opt/zaocha2/.venv/bin/zaocha2 run --skip-if-today-ready --allow-paid-api --allow-live-upload --send-notify
+
+MemoryHigh=550M
+MemoryMax=700M
+Nice=5
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+TimeoutStartSec=3600
+
+NoNewPrivileges=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

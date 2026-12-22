@@ -85,6 +85,72 @@ class ProductionPipeline:
         self.default_mode = str(ed.get("default_mode", "daily_briefing"))
         self.briefing_cfg: dict[str, Any] = dict(ed.get("daily_briefing", {}))
 
+    def _rerank_candidates_with_llm(
+        self,
+        run_id: str,
+        eligible: list[TopicCluster],
+    ) -> list[TopicCluster]:
+        """用极低成本 Gemini 主编排序替代纯关键词排序，优先锁定 24h 内、大众强感知、C 端高传播价值热点。"""
+        top_n = eligible[:15]
+        if len(top_n) < 2:
+            return eligible
+        payload = []
+        for idx, c in enumerate(top_n):
+            lead_item = c.items[0]
+            payload.append({
+                "idx": idx,
+                "title": c.cluster_title[:140],
+                "source": lead_item.source_name,
+                "category": lead_item.category,
+                "age_hours": c.score_breakdown.get("newest_age_hours"),
+                "rule_score": c.score_total,
+                "summary": (lead_item.summary or "")[:180],
+            })
+        prompt = (
+            "你是微信公众号「热乎的AI早茶」资深主编，读者以关注AI的普通上班族、产品经理、科技爱好者和开发者为主。"
+            "请从下方候选新闻中重新排序，挑出最适合今天头条主稿的顺序。\n"
+            "排序硬标准（按重要性从高到低）：\n"
+            "1. 极强时效性：优先 24 小时内刚刚发生的新闻，把超过 48 小时的旧闻往后排。\n"
+            "2. 大众与 C 端感知强：优先普通人/职场人立刻能用或强感知的事件（手机App上线、ChatGPT/Gemini/Claude/DeepSeek/千问重大功能升级、免费或降价权益、大众破圈事件）。\n"
+            "3. 降权冷门极客内容：冷门开源微调权重、小版本补丁、底层开发库更新排到后面。\n"
+            '只返回JSON：{"ranked_indices":[0,2,1,...],"top_reason":"一句话说明第1名入选理由"}。\n'
+            + json.dumps(payload, ensure_ascii=False)
+        )
+        try:
+            from zaocha2.editor import _strip_json_fences
+            resp = self.llm.generate_text(
+                run_id=run_id,
+                stage="topic_curation",
+                tier="verification",
+                temperature=0.1,
+                response_mime_type="application/json",
+                prompt=prompt,
+            )
+            data = json.loads(_strip_json_fences(resp.text))
+            raw_idxs = data.get("ranked_indices", [])
+            if not isinstance(raw_idxs, list):
+                return eligible
+            seen: set[int] = set()
+            reordered: list[TopicCluster] = []
+            for i in raw_idxs:
+                if isinstance(i, int) and 0 <= i < len(top_n) and i not in seen:
+                    seen.add(i)
+                    reordered.append(top_n[i])
+            for i, c in enumerate(top_n):
+                if i not in seen:
+                    reordered.append(c)
+            reordered.extend(eligible[len(top_n):])
+            if reordered:
+                logger.info(
+                    "AI主编大众选题重排完成：首选《%s》(理由: %s)",
+                    reordered[0].cluster_title[:48],
+                    str(data.get("top_reason", ""))[:80],
+                )
+            return reordered
+        except Exception as exc:
+            logger.warning("AI主编选题重排失败，回退规则排序: %s", exc)
+            return eligible
+
     def _select_briefing_bundle(
         self,
         run_id: str,
@@ -92,24 +158,31 @@ class ProductionPipeline:
         *,
         fetch_live_sources: bool = False,
         image_cache_root: Path | None = None,
+        exclude_topic_hashes: set[str] | None = None,
     ) -> tuple[TopicCluster | None, EvidencePack | None, list[TopicCluster], dict[str, Any]]:
         """只从达到头条门槛且独立取证成功的候选中选主稿。快讯不得补足主稿证据。"""
-        floor = max(self.min_topic_score, float(self.briefing_cfg.get("top_min_score", 80)))
+        floor = max(self.min_topic_score, float(self.briefing_cfg.get("top_min_score", 74)))
         secondary_floor = float(self.briefing_cfg.get("secondary_min_score", 70))
         limit = max(0, min(3, int(self.briefing_cfg.get("secondary_stories_max", 3))))
+        excluded = exclude_topic_hashes or set()
 
         def rank(c: TopicCluster) -> tuple[float, float]:
-            # 加权只影响已达标候选的顺序。区分实际互动和来源代理值。
+            # 加权只影响已达标候选的顺序。区分实际互动、C端大众属性与新鲜度。
             metrics = c.score_breakdown
             heat = str(metrics.get("heat_basis", "")).startswith("REAL_METRIC")
             audience = any(i.category in {"consumer_ai_product", "consumer_ai_news", "cn_consumer_ai"}
                            for i in c.items)
-            return c.score_total + 3 * audience + 2 * heat, c.score_total
+            age_h = metrics.get("newest_age_hours")
+            fresh_bonus = 3.0 if (isinstance(age_h, (int, float)) and age_h <= 24.0) else 0.0
+            return c.score_total + 4 * audience + 2 * heat + fresh_bonus, c.score_total
 
         ordered = sorted((c for c in clusters if c.items and c.dedup_status != "DUPLICATE_BLOCKED"
+                          and c.topic_hash not in excluded
                           and not re.search(r"\b(?:goddamn|fuck|shit)\b", c.cluster_title, re.I)),
                          key=rank, reverse=True)
         eligible = [c for c in ordered if c.score_total >= floor]
+        if fetch_live_sources and self.llm.allow_paid_calls and len(eligible) >= 2 and not excluded:
+            eligible = self._rerank_candidates_with_llm(run_id, eligible)
         lead, pack, reason = self._select_best_qualified_topic(
             run_id, eligible, fetch_live_sources=fetch_live_sources,
             image_cache_dir=image_cache_root,
@@ -305,196 +378,239 @@ class ProductionPipeline:
         briefing_summary: dict[str, Any] = {}
         selected_cluster: TopicCluster | None = None
         pack: EvidencePack | None = None
-        no_topic_reason = ""
-
-        if (
-            self.default_mode == "daily_briefing"
-            and not topic_keyword
-            and raw_image_candidates is None
-        ):
-            b_lead, b_pack, b_clusters, b_meta = self._select_briefing_bundle(
-                run_id,
-                clusters,
-                fetch_live_sources=is_live,
-                image_cache_root=out_dir / "source_images_raw",
-            )
-            selected_cluster, pack = b_lead, b_pack
-            briefing_clusters, briefing_summary = b_clusters, b_meta
-            no_topic_reason = b_meta.get("reason", "")
-            briefing_mode = len(b_clusters) > 1
-        else:
-            selected_cluster, pack, no_topic_reason = self._select_best_qualified_topic(
-                run_id,
-                clusters,
-                topic_keyword=topic_keyword,
-                fetch_live_sources=is_live,
-                image_cache_dir=out_dir / "source_images_raw",
-                raw_image_candidates=raw_image_candidates,
-                image_http_fetcher=image_http_fetcher,
-            )
-        mem = release_memory()
-        if not selected_cluster or not pack:
-            cost = self.db.get_run_cost_usd(run_id)
-            m_cost = self.db.get_month_cost_usd()
-            msg = self.notifier.format_abort_message(
-                run_date=r_date,
-                reason=no_topic_reason,
-                run_cost_usd=cost,
-                month_cost_usd=m_cost,
-                peak_rss_mb=mem.hwm_mb,
-            )
-            self.notifier.send(msg)
-            self.db.update_run_stage(
-                run_id, "SCORED", status="ABORTED_NO_TOPIC",
-                peak_rss_mb=mem.hwm_mb, error_summary=no_topic_reason, finished=True,
-            )
-            return PipelineOutcome(
-                run_id=run_id, run_date=r_date, status="ABORTED_NO_TOPIC",
-                total_cost_usd=cost, peak_rss_mb=mem.hwm_mb,
-                notification_text=msg, reason=no_topic_reason,
-            )
-
-        self.db.update_run_stage(
-            run_id, "FACT_CHECKED", selected_topic_id=selected_cluster.cluster_id, peak_rss_mb=mem.hwm_mb
-        )
-
-        # Stage 5: 标题竞争与主编策划（优先复用官方原图，有原图绝不多调生图 API）
-        if briefing_mode:
-            logger.info(
-                "[阶段 3/5] 已锁定 %d 条重点 + %d 条快讯（核验证据 %d 段，可用官方原图 %d 张），正在执行标题竞争与主编策划...",
-                briefing_summary.get("top_count", 1),
-                briefing_summary.get("secondary_count", 0),
-                len(pack.verified_claims),
-                len(pack.source_images),
-            )
-        else:
-            logger.info(
-                "[阶段 3/5] 选题锁定《%s》(核验原文 %d 段，可用官方原图 %d 张)，正在执行 标题竞争与主编策划...",
-                selected_cluster.cluster_title[:48],
-                len(pack.verified_claims),
-                len(pack.source_images),
-            )
-        brief: EditorialBrief = self.editor.plan(
-            run_id,
-            selected_cluster,
-            pack,
-            briefing_mode=briefing_mode,
-            briefing_summary=briefing_summary,
-            review_titles=is_live,
-        )
-        self.db.update_run_stage(
-            run_id, "PLANNED", peak_rss_mb=get_memory_snapshot().hwm_mb,
-            checkpoint_update={"selected_title": brief.selected_title},
-        )
-        self.notifier.send_stage_update(
-            f"[1/4] 选题锁定：{brief.selected_title[:24]}",
-            (
-                f"### ☕ 热乎的AI早茶（{r_date}）实时进度 1/4\n"
-                f"- **内容类型**：{brief.metadata.get('content_type_label', '科技资讯')}\n"
-                f"- **拟定主标题**：{brief.selected_title}\n"
-                f"- **一手证据**：核验原文 `{len(pack.verified_claims)}` 段 | 可复用官方原图 `{len(pack.source_images)}` 张\n"
-                f"- **下一步**：正在执行 V3.0 写作、错别字与事实审校..."
-            ),
-        )
-
-        # Stage 6 (先文字后生图！): 短文创作 + 独立错别字/事实/去AI味审校 + 纯文本硬质检
-        logger.info("[阶段 4/5] 主标题选定《%s》，正在创作真人质感短文并执行错别字/事实/去AI味审校...", brief.selected_title)
+        brief: EditorialBrief | None = None
         draft: ArticleDraft | None = None
         text_qa: QAReport | None = None
         proof_report = ProofreadReport()
-        feedback = ""
         reader_report: dict[str, Any] = {}
+        no_topic_reason = ""
+        last_reject_reason = ""
+
+        can_fallback_candidate = (
+            is_live
+            and self.llm.allow_paid_calls
+            and self.default_mode == "daily_briefing"
+            and not topic_keyword
+            and raw_image_candidates is None
+        )
+        max_cand_tries = 2 if can_fallback_candidate else 1
+        excluded_hashes: set[str] = set()
 
         from zaocha2.publish_existing import revise_paid_perk_article
-
         self.db.reconcile_stale_running_runs(active_run_id=run_id, min_age_seconds=300)
-        for attempt in range(1, self.max_qa_retries + 2):
-            draft = self.writer.write(run_id, brief, pack, revision_feedback=feedback)
-            rev = revise_paid_perk_article(
-                run_id,
-                draft,
-                backup_titles=brief.backup_titles,
-                compliance=self.compliance,
-            )
-            brief.selected_title = draft.title
-            brief.backup_titles = rev.revised_backup_titles
 
-            # 独立错别字校对 + 事实口径交叉核查 + 深度去 AI 味润色
-            draft, proof_report = self.proofreader.verify_and_humanize(
-                run_id,
-                draft,
-                pack,
-                run_date=r_date,
-                is_special_topic=brief.is_special_topic,
-            )
-            rev_after = revise_paid_perk_article(
-                run_id,
-                draft,
-                backup_titles=brief.backup_titles,
-                compliance=self.compliance,
-            )
-            brief.selected_title = draft.title
-            brief.backup_titles = rev_after.revised_backup_titles
-
-            text_qa = self.qa.review_text_only(
-                run_id, draft, pack, is_special_topic=brief.is_special_topic
-            )
-            reader_report = {}
-            if brief.metadata.get("strict_slots"):
-                text_qa.hard_failures.extend(check_structure(draft, brief, pack))
-                if text_qa.hard_failures:
-                    text_qa.passed = False
-            if text_qa.passed and is_live:
-                reader_report = review_reader_value(
-                    self.llm, run_id, draft, brief, pack,
-                    int(self.briefing_cfg.get("reader_review_min", 80)),
+        for cand_try in range(1, max_cand_tries + 1):
+            if (
+                self.default_mode == "daily_briefing"
+                and not topic_keyword
+                and raw_image_candidates is None
+            ):
+                b_lead, b_pack, b_clusters, b_meta = self._select_briefing_bundle(
+                    run_id,
+                    clusters,
+                    fetch_live_sources=is_live,
+                    image_cache_root=out_dir / "source_images_raw",
+                    exclude_topic_hashes=excluded_hashes,
                 )
-                text_qa.editorial_quality_review["reader"] = reader_report
-                if not reader_report["passed"]:
-                    text_qa.passed = False
-                    text_qa.hard_failures.append(
-                        f"读者复审未通过（{reader_report['score']}分）：{reader_report['feedback']}"
+                selected_cluster, pack = b_lead, b_pack
+                briefing_clusters, briefing_summary = b_clusters, b_meta
+                no_topic_reason = b_meta.get("reason", "")
+                briefing_mode = len(b_clusters) > 1
+            else:
+                selected_cluster, pack, no_topic_reason = self._select_best_qualified_topic(
+                    run_id,
+                    clusters,
+                    topic_keyword=topic_keyword,
+                    fetch_live_sources=is_live,
+                    image_cache_dir=out_dir / "source_images_raw",
+                    raw_image_candidates=raw_image_candidates,
+                    image_http_fetcher=image_http_fetcher,
+                )
+            mem = release_memory()
+            if not selected_cluster or not pack:
+                if cand_try > 1 and last_reject_reason:
+                    break
+                cost = self.db.get_run_cost_usd(run_id)
+                m_cost = self.db.get_month_cost_usd()
+                msg = self.notifier.format_abort_message(
+                    run_date=r_date,
+                    reason=no_topic_reason,
+                    run_cost_usd=cost,
+                    month_cost_usd=m_cost,
+                    peak_rss_mb=mem.hwm_mb,
+                )
+                self.notifier.send(msg)
+                self.db.update_run_stage(
+                    run_id, "SCORED", status="ABORTED_NO_TOPIC",
+                    peak_rss_mb=mem.hwm_mb, error_summary=no_topic_reason, finished=True,
+                )
+                return PipelineOutcome(
+                    run_id=run_id, run_date=r_date, status="ABORTED_NO_TOPIC",
+                    total_cost_usd=cost, peak_rss_mb=mem.hwm_mb,
+                    notification_text=msg, reason=no_topic_reason,
+                )
+
+            self.db.update_run_stage(
+                run_id, "FACT_CHECKED", selected_topic_id=selected_cluster.cluster_id, peak_rss_mb=mem.hwm_mb
+            )
+
+            # Stage 5: 标题竞争与主编策划（优先复用官方原图，有原图绝不多调生图 API）
+            if briefing_mode:
+                logger.info(
+                    "[阶段 3/5] 已锁定 %d 条重点 + %d 条快讯（核验证据 %d 段，可用官方原图 %d 张），正在执行标题竞争与主编策划...",
+                    briefing_summary.get("top_count", 1),
+                    briefing_summary.get("secondary_count", 0),
+                    len(pack.verified_claims),
+                    len(pack.source_images),
+                )
+            else:
+                logger.info(
+                    "[阶段 3/5] 选题锁定《%s》(核验原文 %d 段，可用官方原图 %d 张)，正在执行 标题竞争与主编策划...",
+                    selected_cluster.cluster_title[:48],
+                    len(pack.verified_claims),
+                    len(pack.source_images),
+                )
+            try:
+                brief = self.editor.plan(
+                    run_id,
+                    selected_cluster,
+                    pack,
+                    briefing_mode=briefing_mode,
+                    briefing_summary=briefing_summary,
+                    review_titles=is_live,
+                )
+            except (ValueError, RuntimeError) as plan_exc:
+                last_reject_reason = f"标题策划未通过: {plan_exc}"
+                if cand_try < max_cand_tries:
+                    logger.warning(
+                        "主候选《%s》策划阶段失败(%s)，自动顺延尝试第 %d 候选选题...",
+                        selected_cluster.cluster_title[:40], plan_exc, cand_try + 1,
                     )
-            with self.db.transaction() as conn:
-                conn.execute(
-                    """
-                    INSERT INTO articles
-                    (run_id, attempt_no, candidate_titles_json, selected_title, digest,
-                     body_markdown, body_html, char_count, qa_score, qa_report_json,
-                     compliance_report_json, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        run_id, attempt,
-                        json.dumps([c.title for c in brief.all_candidates], ensure_ascii=False),
-                        draft.title, draft.digest, draft.body_markdown, "",
-                        draft.char_count, text_qa.format_compliance_score,
-                        json.dumps(
-                            {
-                                "passed": text_qa.passed,
-                                "format_compliance_score": text_qa.format_compliance_score,
-                                "editorial_quality_review": text_qa.editorial_quality_review,
-                                "hard_failures": text_qa.hard_failures,
-                                "warnings": text_qa.warnings,
-                                "metrics": text_qa.metrics,
-                                "proofread": proof_report.__dict__,
-                            },
-                            ensure_ascii=False,
-                        ),
-                        "{}", utc_now_iso(),
-                    ),
+                    excluded_hashes.add(selected_cluster.topic_hash)
+                    continue
+                raise
+
+            self.db.update_run_stage(
+                run_id, "PLANNED", peak_rss_mb=get_memory_snapshot().hwm_mb,
+                checkpoint_update={"selected_title": brief.selected_title},
+            )
+            self.notifier.send_stage_update(
+                f"[1/4] 选题锁定：{brief.selected_title[:24]}",
+                (
+                    f"### ☕ 热乎的AI早茶（{r_date}）实时进度 1/4\n"
+                    f"- **内容类型**：{brief.metadata.get('content_type_label', '科技资讯')}\n"
+                    f"- **拟定主标题**：{brief.selected_title}\n"
+                    f"- **一手证据**：核验原文 `{len(pack.verified_claims)}` 段 | 可复用官方原图 `{len(pack.source_images)}` 张\n"
+                    f"- **下一步**：正在执行 V3.0 写作、错别字与事实审校..."
+                ),
+            )
+
+            # Stage 6 (先文字后生图！): 短文创作 + 独立错别字/事实/去AI味审校 + 纯文本硬质检
+            logger.info("[阶段 4/5] 主标题选定《%s》，正在创作真人质感短文并执行错别字/事实/去AI味审校...", brief.selected_title)
+            draft = None
+            text_qa = None
+            proof_report = ProofreadReport()
+            feedback = ""
+            reader_report = {}
+
+            for attempt in range(1, self.max_qa_retries + 2):
+                draft = self.writer.write(run_id, brief, pack, revision_feedback=feedback)
+                rev = revise_paid_perk_article(
+                    run_id,
+                    draft,
+                    backup_titles=brief.backup_titles,
+                    compliance=self.compliance,
                 )
-            if text_qa.passed:
+                brief.selected_title = draft.title
+                brief.backup_titles = rev.revised_backup_titles
+
+                # 独立错别字校对 + 事实口径交叉核查 + 深度去 AI 味润色
+                draft, proof_report = self.proofreader.verify_and_humanize(
+                    run_id,
+                    draft,
+                    pack,
+                    run_date=r_date,
+                    is_special_topic=brief.is_special_topic,
+                )
+                rev_after = revise_paid_perk_article(
+                    run_id,
+                    draft,
+                    backup_titles=brief.backup_titles,
+                    compliance=self.compliance,
+                )
+                brief.selected_title = draft.title
+                brief.backup_titles = rev_after.revised_backup_titles
+
+                text_qa = self.qa.review_text_only(
+                    run_id, draft, pack, is_special_topic=brief.is_special_topic
+                )
+                reader_report = {}
+                if brief.metadata.get("strict_slots"):
+                    text_qa.hard_failures.extend(check_structure(draft, brief, pack))
+                    if text_qa.hard_failures:
+                        text_qa.passed = False
+                if text_qa.passed and is_live:
+                    reader_report = review_reader_value(
+                        self.llm, run_id, draft, brief, pack,
+                        int(self.briefing_cfg.get("reader_review_min", 80)),
+                    )
+                    text_qa.editorial_quality_review["reader"] = reader_report
+                    if not reader_report["passed"]:
+                        text_qa.passed = False
+                        text_qa.hard_failures.append(
+                            f"读者复审未通过（{reader_report['score']}分）：{reader_report['feedback']}"
+                        )
+                with self.db.transaction() as conn:
+                    conn.execute(
+                        """
+                        INSERT INTO articles
+                        (run_id, attempt_no, candidate_titles_json, selected_title, digest,
+                         body_markdown, body_html, char_count, qa_score, qa_report_json,
+                         compliance_report_json, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            run_id, (cand_try - 1) * (self.max_qa_retries + 1) + attempt,
+                            json.dumps([c.title for c in brief.all_candidates], ensure_ascii=False),
+                            draft.title, draft.digest, draft.body_markdown, "",
+                            draft.char_count, text_qa.format_compliance_score,
+                            json.dumps(
+                                {
+                                    "passed": text_qa.passed,
+                                    "format_compliance_score": text_qa.format_compliance_score,
+                                    "editorial_quality_review": text_qa.editorial_quality_review,
+                                    "hard_failures": text_qa.hard_failures,
+                                    "warnings": text_qa.warnings,
+                                    "metrics": text_qa.metrics,
+                                    "proofread": proof_report.__dict__,
+                                },
+                                ensure_ascii=False,
+                            ),
+                            "{}", utc_now_iso(),
+                        ),
+                    )
+                if text_qa.passed:
+                    break
+                feedback = text_qa.to_feedback_text()
+                logger.warning("第 %d 次文字质检未通过(格式合规分=%.1f，未触发付费生图): %s", attempt, text_qa.format_compliance_score, feedback)
+
+            if text_qa and text_qa.passed:
                 break
-            feedback = text_qa.to_feedback_text()
-            logger.warning("第 %d 次文字质检未通过(格式合规分=%.1f，未触发付费生图): %s", attempt, text_qa.format_compliance_score, feedback)
+            last_reject_reason = (
+                f"连续 {self.max_qa_retries + 1} 次文字质检未达标(格式合规分={text_qa.format_compliance_score if text_qa else 0}，已拦截生图省去图片费用): "
+                + "; ".join((text_qa.hard_failures if text_qa else ["未知原因"])[:3])
+            )
+            if cand_try < max_cand_tries:
+                logger.warning(
+                    "主候选《%s》文字质检未过(%s)，自动顺延尝试第 %d 候选选题...",
+                    selected_cluster.cluster_title[:40], last_reject_reason[:100], cand_try + 1,
+                )
+                excluded_hashes.add(selected_cluster.topic_hash)
+                continue
 
         mem = release_memory()
-        assert draft is not None and text_qa is not None
-        if not text_qa.passed:
-            reason = f"连续 {self.max_qa_retries + 1} 次文字质检未达标(格式合规分={text_qa.format_compliance_score}，已拦截生图省去图片费用): " + "; ".join(
-                text_qa.hard_failures[:3]
-            )
+        if not text_qa or not text_qa.passed or draft is None or brief is None or selected_cluster is None or pack is None:
+            reason = last_reject_reason or no_topic_reason or "文字质检未通过"
             cost = self.db.get_run_cost_usd(run_id)
             m_cost = self.db.get_month_cost_usd()
             msg = self.notifier.format_abort_message(
@@ -507,7 +623,8 @@ class ProductionPipeline:
             )
             return PipelineOutcome(
                 run_id=run_id, run_date=r_date, status="REJECTED_QUALITY",
-                selected_title=draft.title, qa_score=text_qa.format_compliance_score,
+                selected_title=draft.title if draft else "",
+                qa_score=text_qa.format_compliance_score if text_qa else 0.0,
                 total_cost_usd=cost, peak_rss_mb=mem.hwm_mb,
                 notification_text=msg, reason=reason,
             )

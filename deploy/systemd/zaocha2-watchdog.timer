@@ -1,0 +1,12 @@
+[Unit]
+Description=热乎的AI早茶 2.0 每日 08:15 (北京时间) 巡检补救触发器
+
+[Timer]
+# 每日北京时间 08:15 检查当日草稿是否已成功入库；若 08:00 已成功则 0.2s 零费用跳过，若失败则自动补跑 1 次
+OnCalendar=*-*-* 08:15:00 Asia/Shanghai
+AccuracySec=15s
+Persistent=false
+Unit=zaocha2-watchdog.service
+
+[Install]
+WantedBy=timers.target

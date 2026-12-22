@@ -133,6 +133,7 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--allow-paid-api", action="store_true", help="明确授权启用 Gemini / Nano Banana 付费调用")
     p_run.add_argument("--allow-live-upload", action="store_true", help="明确授权写入微信公众号真实草稿箱")
     p_run.add_argument("--send-notify", action="store_true", help="明确启用 OpenClaw 微信外发通知")
+    p_run.add_argument("--skip-if-today-ready", action="store_true", help="若今日(北京时间)已有 DRAFT_READY 草稿或仍有任务运行中，则零费用直接跳过；否则触发一次自动补救")
 
     # 5. 零新增AI费用：直接复用已有成品目录修订标题、质检素材、写入公众号草稿箱、官方回读校验并通知个人微信
     p_pub = sub.add_parser(
@@ -258,6 +259,39 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "run":
+        if args.skip_if_today_ready:
+            from datetime import datetime, timedelta, timezone
+            cst_today = (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%Y-%m-%d")
+            recent_cutoff = (datetime.now(timezone.utc) - timedelta(minutes=25)).isoformat()
+            with db.transaction() as conn:
+                ready_row = conn.execute(
+                    "SELECT run_id, draft_media_id FROM pipeline_runs "
+                    "WHERE run_date LIKE ? AND status = 'DRAFT_READY' LIMIT 1",
+                    (f"{cst_today}%",),
+                ).fetchone()
+                active_row = conn.execute(
+                    "SELECT run_id FROM pipeline_runs "
+                    "WHERE run_date LIKE ? AND status = 'RUNNING' AND started_at >= ? LIMIT 1",
+                    (f"{cst_today}%", recent_cutoff),
+                ).fetchone()
+            if ready_row:
+                print(json.dumps({
+                    "status": "SKIPPED_ALREADY_READY",
+                    "cst_date": cst_today,
+                    "existing_run_id": ready_row["run_id"],
+                    "draft_media_id": ready_row["draft_media_id"],
+                }, ensure_ascii=False, indent=2))
+                return 0
+            if active_row:
+                print(json.dumps({
+                    "status": "SKIPPED_RUN_IN_PROGRESS",
+                    "cst_date": cst_today,
+                    "active_run_id": active_row["run_id"],
+                }, ensure_ascii=False, indent=2))
+                return 0
+            if not args.run_date:
+                args.run_date = f"{cst_today}-watchdog"
+
         ensure_disk_space(config.data_dir)
         cleanup_old_run_caches(config.data_dir, retention_days=14, db_path=config.db_path)
         if args.max_run_cost is not None:
