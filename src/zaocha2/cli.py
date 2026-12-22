@@ -286,6 +286,16 @@ def main(argv: list[str] | None = None) -> int:
                         "WHERE run_date LIKE ? AND status = 'DRAFT_READY' LIMIT 1",
                         (f"{cst_today}%",),
                     ).fetchone()
+                    no_topic_row = conn.execute(
+                        "SELECT run_id FROM pipeline_runs "
+                        "WHERE run_date LIKE ? AND status = 'ABORTED_NO_TOPIC' LIMIT 1",
+                        (f"{cst_today}%",),
+                    ).fetchone()
+                    today_cost_row = conn.execute(
+                        "SELECT COALESCE(SUM(total_cost_usd), 0.0) AS c FROM pipeline_runs "
+                        "WHERE run_date LIKE ?",
+                        (f"{cst_today}%",),
+                    ).fetchone()
                 if ready_row:
                     print(json.dumps({
                         "status": "SKIPPED_ALREADY_READY",
@@ -294,12 +304,35 @@ def main(argv: list[str] | None = None) -> int:
                         "draft_media_id": ready_row["draft_media_id"],
                     }, ensure_ascii=False, indent=2))
                     return 0
+                if no_topic_row:
+                    print(json.dumps({
+                        "status": "SKIPPED_NO_TOPIC_TODAY",
+                        "cst_date": cst_today,
+                        "existing_run_id": no_topic_row["run_id"],
+                    }, ensure_ascii=False, indent=2))
+                    return 0
+                per_limit = float(
+                    args.max_run_cost
+                    if args.max_run_cost is not None
+                    else config.models.get("budget", {}).get("per_article_limit_usd", 1.0)
+                )
+                today_cost = float(today_cost_row["c"]) if today_cost_row else 0.0
+                remaining = round(per_limit - today_cost, 4)
+                if remaining < 0.25:
+                    print(json.dumps({
+                        "status": "SKIPPED_DAILY_BUDGET_GUARD",
+                        "cst_date": cst_today,
+                        "today_cost_usd": round(today_cost, 4),
+                        "per_article_limit_usd": per_limit,
+                    }, ensure_ascii=False, indent=2))
+                    return 0
+                config.models.setdefault("budget", {})["per_article_limit_usd"] = remaining
                 if not args.run_date:
                     args.run_date = f"{cst_today}-watchdog"
 
             ensure_disk_space(config.data_dir)
             cleanup_old_run_caches(config.data_dir, retention_days=14, db_path=config.db_path)
-            if args.max_run_cost is not None:
+            if args.max_run_cost is not None and not args.skip_if_today_ready:
                 config.models.setdefault("budget", {})["per_article_limit_usd"] = float(args.max_run_cost)
             llm = GeminiClient(config, db, allow_paid_calls=args.allow_paid_api)
             pipeline = ProductionPipeline(

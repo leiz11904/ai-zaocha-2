@@ -413,12 +413,14 @@ class TopicEngine:
 
     @staticmethod
     def _extract_versioned_model_ids(text: str) -> set[str]:
-        """提取带版本号/规格的具体模型或产品标识（如 qwen4-35b-a3b、gpt-6.3、deepseek-v4.1），防止跨天换标题或混聚重复报道。"""
+        """提取带版本号/规格或命名旗舰的具体模型标识（如 qwen4-35b-a3b、claude-opus-5.6、gpt-6.3、gpt-ada），防止跨天换标题或混聚重复报道。"""
         low = (text or "").lower()
         pat = re.compile(
             r"(?:^|[^a-z0-9])"
             r"((?:qwen|deepseek|gpt|claude|gemini|llama|glm|minimax|kimi|mistral|gemma|phi|hunyuan|step|internvl|grok|sora|veo|wan|flux|ollama)"
-            r"[\s\-_]*[a-z]?\d+(?:\.\d+)?(?:-[a-z0-9]+)*)"
+            r"(?:[\s\-_]+(?:opus|sonnet|haiku|pro|flash|ultra|nano|mini|live|omni|max|coder|turbo|preview))?"
+            r"[\s\-_]*[a-z]?\d+(?:\.\d+)?(?:-[a-z0-9]+)*"
+            r"|gpt[\s\-_]+(?:ada|live|omni|voyager)(?:[\s\-_]*\d+(?:\.\d+)?)?)"
             r"(?=$|[^a-z0-9])"
         )
         found: set[str] = set()

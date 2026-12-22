@@ -159,6 +159,7 @@ class ProductionPipeline:
         fetch_live_sources: bool = False,
         image_cache_root: Path | None = None,
         exclude_topic_hashes: set[str] | None = None,
+        curated_order_cache: list[str] | None = None,
     ) -> tuple[TopicCluster | None, EvidencePack | None, list[TopicCluster], dict[str, Any]]:
         """只从达到头条门槛且独立取证成功的候选中选主稿。快讯不得补足主稿证据。"""
         floor = max(self.min_topic_score, float(self.briefing_cfg.get("top_min_score", 74)))
@@ -181,8 +182,13 @@ class ProductionPipeline:
                           and not re.search(r"\b(?:goddamn|fuck|shit)\b", c.cluster_title, re.I)),
                          key=rank, reverse=True)
         eligible = [c for c in ordered if c.score_total >= floor]
-        if fetch_live_sources and self.llm.allow_paid_calls and len(eligible) >= 2 and not excluded:
+        if curated_order_cache:
+            pos = {h: idx for idx, h in enumerate(curated_order_cache)}
+            eligible = sorted(eligible, key=lambda c: pos.get(c.topic_hash, 10_000))
+        elif fetch_live_sources and self.llm.allow_paid_calls and len(eligible) >= 2 and not excluded:
             eligible = self._rerank_candidates_with_llm(run_id, eligible)
+            if curated_order_cache is not None:
+                curated_order_cache.extend(c.topic_hash for c in eligible)
         lead, pack, reason = self._select_best_qualified_topic(
             run_id, eligible, fetch_live_sources=fetch_live_sources,
             image_cache_dir=image_cache_root,
@@ -395,6 +401,7 @@ class ProductionPipeline:
         )
         max_cand_tries = 2 if can_fallback_candidate else 1
         excluded_hashes: set[str] = set()
+        curated_order_cache: list[str] = []
 
         from zaocha2.publish_existing import revise_paid_perk_article
         self.db.reconcile_stale_running_runs(active_run_id=run_id, min_age_seconds=300)
@@ -411,6 +418,7 @@ class ProductionPipeline:
                     fetch_live_sources=is_live,
                     image_cache_root=out_dir / "source_images_raw",
                     exclude_topic_hashes=excluded_hashes,
+                    curated_order_cache=curated_order_cache,
                 )
                 selected_cluster, pack = b_lead, b_pack
                 briefing_clusters, briefing_summary = b_clusters, b_meta
@@ -680,6 +688,31 @@ class ProductionPipeline:
             qa_report.editorial_quality_review["reader"] = reader_report
         if qa_report.passed and is_live:
             visual_report = review_images(self.llm, run_id, draft, all_assets)
+            if not visual_report["passed"] and self.llm.allow_paid_calls and visual_report.get("images"):
+                failed_ai = {
+                    str(r.get("slot", "")): str(r.get("reason", ""))
+                    for r in visual_report["images"]
+                    if r.get("ok") is not True
+                }
+                prompt_by_slot = {
+                    str(spec.get("slot_id", "")): spec for spec in (brief.visual_prompts or [])
+                }
+                retry_specs = []
+                for slot_id, fail_reason in failed_ai.items():
+                    if slot_id in prompt_by_slot and len(retry_specs) < 2:
+                        orig = dict(prompt_by_slot[slot_id])
+                        orig["prompt"] = (
+                            f"{orig.get('prompt', '')} "
+                            f"Important fix: avoid {fail_reason[:120]}; keep clean editorial magazine style, zero text."
+                        )
+                        retry_specs.append(orig)
+                if retry_specs:
+                    logger.warning("视觉复审未通过，正在单图重绘 %d 张不合格 AI 配图: %s", len(retry_specs), [s["slot_id"] for s in retry_specs])
+                    regen_assets = self.visuals.generate_assets(run_id, out_dir / "images", retry_specs)
+                    regen_by_slot = {a.slot_id: a for a in regen_assets}
+                    all_assets = [regen_by_slot.get(a.slot_id, a) for a in all_assets]
+                    article_html = self.formatter.render(draft, all_assets, pack)
+                    visual_report = review_images(self.llm, run_id, draft, all_assets)
             qa_report.editorial_quality_review["visual"] = visual_report
             if not visual_report["passed"]:
                 qa_report.passed = False

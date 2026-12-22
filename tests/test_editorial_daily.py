@@ -344,9 +344,9 @@ def test_rival_model_comparison_does_not_block_new_flagship(pipe):
         "key_facts_json": json.dumps(["URL:https://openai.com/index/gpt-6-3"]),
     }]
     st, _ = pipe.topic_engine._check_30d_dedup(
-        "刚刚，Claude 5.6 掀桌反击！霸榜力压 GPT-6.3",
-        "claude 5.6,gpt-6.3",
-        "Anthropic 发布 Claude 5.6 并在多项基准测试中超过 GPT-6.3",
+        "刚刚，Claude Opus 5.6 掀桌反击！霸榜力压 GPT-6.3 Astra",
+        "claude opus,gpt-6.3",
+        "Anthropic 发布 Claude Opus 5.6 并在多项基准测试中超过 GPT-6.3",
         recent,
         source_urls=["https://www.ifanr.com/1659999"],
     )
@@ -408,6 +408,35 @@ def test_flock_skips_when_live_run_holds_lock(tmp_path, capsys):
     out = json.loads(capsys.readouterr().out)
     assert rc == 0
     assert out["status"] == "SKIPPED_RUN_IN_PROGRESS"
+
+
+def test_watchdog_skips_on_no_topic_and_daily_budget_guard(tmp_path, capsys):
+    from datetime import datetime, timedelta, timezone
+    from zaocha2.cli import main
+    from zaocha2.config import AppConfig
+    from zaocha2.db import Database
+
+    cfg = AppConfig.load(data_dir=tmp_path)
+    db = Database(cfg.db_path)
+    cst_today = (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%Y-%m-%d")
+
+    # 1. ABORTED_NO_TOPIC -> watchdog skips without duplicate abort spam
+    rec = db.get_or_create_run(cst_today)
+    db.update_run_stage(rec["run_id"], "SCORED", status="ABORTED_NO_TOPIC", finished=True)
+    rc = main(["--data-dir", str(tmp_path), "run", "--skip-if-today-ready"])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0 and out["status"] == "SKIPPED_NO_TOPIC_TODAY"
+
+    # 2. REJECTED_QUALITY that already spent $0.85 of $1.00 -> watchdog skips on budget guard
+    with db.transaction() as conn:
+        conn.execute(
+            "UPDATE pipeline_runs SET status = 'REJECTED_QUALITY', total_cost_usd = 0.85 WHERE run_id = ?",
+            (rec["run_id"],),
+        )
+    rc2 = main(["--data-dir", str(tmp_path), "run", "--skip-if-today-ready", "--max-run-cost", "1.0"])
+    out2 = json.loads(capsys.readouterr().out)
+    assert rc2 == 0 and out2["status"] == "SKIPPED_DAILY_BUDGET_GUARD"
+
 
 
 

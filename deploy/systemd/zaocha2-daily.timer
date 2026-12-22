@@ -1,0 +1,13 @@
+[Unit]
+Description=热乎的AI早茶 2.0 每日 08:00 (北京时间) 自动生产并推送公众号草稿触发器
+
+[Timer]
+# 每日北京时间 08:00 触发，自动创作并推送至微信公众号草稿箱 + OpenClaw 通知
+OnCalendar=*-*-* 08:00:00 Asia/Shanghai
+AccuracySec=15s
+# 宕机恢复后不在非早间时段误补发
+Persistent=false
+Unit=zaocha2-daily.service
+
+[Install]
+WantedBy=timers.target
